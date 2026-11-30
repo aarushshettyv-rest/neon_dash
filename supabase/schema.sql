@@ -96,15 +96,15 @@ begin
   if p_level_key is null or not (p_level_key ~ '^[0-9]+$' or p_level_key = 'all') then
     raise exception 'invalid level';
   end if;
-  -- "all" is the aggregate board: up to 4 levels x 100% and 3 coins each.
+  -- "all" is the aggregate board: up to 5 levels x 100% and 3 coins each.
   if p_best_percent is null
      or p_best_percent < 0
-     or p_best_percent > (case when p_level_key = 'all' then 400 else 100 end) then
+     or p_best_percent > (case when p_level_key = 'all' then 500 else 100 end) then
     raise exception 'invalid percent';
   end if;
   if p_coins is null
      or p_coins < 0
-     or p_coins > (case when p_level_key = 'all' then 12 else 3 end) then
+     or p_coins > (case when p_level_key = 'all' then 15 else 3 end) then
     raise exception 'invalid coins';
   end if;
 

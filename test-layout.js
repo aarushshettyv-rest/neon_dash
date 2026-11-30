@@ -109,7 +109,10 @@ global.matchMedia = (q) => ({
 });
 windowStub.matchMedia = global.matchMedia;
 
-const code = fs.readFileSync("game.js", "utf8");
+const code =
+  fs.readFileSync("demonic-saw.js", "utf8") +
+  "\n" +
+  fs.readFileSync("game.js", "utf8");
 const hook = `
 ;globalThis.__G = {
   setWH(w, h) { W = w; H = h; groundY = Math.floor(H * GROUND_RATIO); },

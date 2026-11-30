@@ -11,6 +11,7 @@ const ctx = canvas.getContext("2d");
 let W, H, groundY;
 const GROUND_RATIO = 0.78;
 const CEIL_Y = 40;
+const ED_GRID = 30;
 
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -1698,7 +1699,14 @@ function makeCursor() {
 }
 
 function makeLevels() {
-  return [buildLevel1(), buildLevel2(), buildLevel3(), buildLevel4()];
+  const built = [buildLevel1(), buildLevel2(), buildLevel3(), buildLevel4()];
+  if (window.DEMONIC_SAW_LEVEL && window.DEMONIC_SAW_LEVEL.objs) {
+    const dl = compileEditor(window.DEMONIC_SAW_LEVEL.objs, window.DEMONIC_SAW_LEVEL.name);
+    dl.hue = 335;
+    delete dl.custom;
+    built.push(dl);
+  }
+  return built;
 }
 
 function buildLevel1() {
@@ -4129,7 +4137,7 @@ function drawMenu() {
       ctx.textAlign = "center";
       ctx.fillText(lv.name, W / 2, by + 25, bw - 28);
 
-      const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard", "Expert"][i];
+      const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard", "Expert", "Insane"][i] || "Hard";
       ctx.font = `${Math.min(14, W * 0.018)}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.45)";
       ctx.fillText(
@@ -4921,7 +4929,6 @@ window.advanceTime = (ms) => {
 };
 
 // -------------------- Level editor --------------------
-const ED_GRID = 30;
 const ED_TOOLS = [
   { id: "spike", label: "Spike", col: "#66ccff" },
   { id: "spikeD", label: "Ceil", col: "#88aaff" },

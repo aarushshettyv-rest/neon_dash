@@ -1,0 +1,14 @@
+{
+  "name": "ndcl-to-js",
+  "version": "1.0.0",
+  "description": "Convert Neon Dash custom level (.ndcl) files to JavaScript",
+  "main": "index.js",
+  "bin": {
+    "ndcl": "bin/ndcl.js"
+  },
+  "scripts": {
+    "test": "node test.js"
+  },
+  "keywords": ["neon-dash", "ndcl", "level", "converter"],
+  "license": "MIT"
+}

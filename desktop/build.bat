@@ -13,7 +13,7 @@ copy /y "%WV2%\Microsoft.Web.WebView2.WinForms.dll" %DIST%\ >nul
 copy /y "%WV2N%\WebView2Loader.dll" %DIST%\ >nul
 
 for %%f in (
-  index.html game.js styles.css manifest.json sw.js supabase-config.js
+  index.html game.js styles.css manifest.json sw.js supabase-config.js demonic-saw.js
   discord-sdk.mjs icon.svg icon-180.png icon-192.png icon-512.png
   icon-ship-256.png icon-ship-512.png cover-1920x1080.png
   updates.html terms.html privacy.html Demonic-Saw.ndcl actions.json
