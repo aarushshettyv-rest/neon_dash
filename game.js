@@ -28,6 +28,10 @@ resize();
 const coarsePointer =
   typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
+function landscapePhone() {
+  return coarsePointer && W > H && H < 560;
+}
+
 // -------------------- Constants --------------------
 const PS = 38; // player size
 
@@ -61,9 +65,16 @@ function now() {
 
 // -------------------- State --------------------
 let gameState = "menu"; // menu | playing | paused | dead | complete | editor
-let menuScreen = "main"; // main | levels | settings | account | community
+let menuScreen = "main"; // main | levels | settings | account | community | leaderboard
+let lbLevelIdx = 0;
+let lbRows = null; // null = not loaded / unavailable
+let lbLoading = false;
+let lbError = "";
+const lbSubmitAt = {};
 let editorTesting = false;
 let menuSel = 0;
+let menuAnimStart = 0;
+let menuAnimScreen = "";
 let levelMenuScroll = 0;
 let practiceMode = false;
 let muted = false;
@@ -993,6 +1004,10 @@ window.addEventListener("keydown", (e) => {
       if (menuScreen === "account") {
         menuScreen = "settings";
         menuSel = 12;
+      } else if (menuScreen === "leaderboard") {
+        menuScreen = "levels";
+        menuSel = 0;
+        levelMenuScroll = 0;
       } else {
         menuScreen = "main";
         menuSel = 0;
@@ -1037,8 +1052,10 @@ window.addEventListener("keydown", (e) => {
       : menuScreen === "community"
         ? 0
         : menuScreen === "levels"
-        ? levels.length + editorLevels.length
-        : menuScreen === "settings"
+        ? levels.length + editorLevels.length + 1
+        : menuScreen === "leaderboard"
+          ? levels.length
+          : menuScreen === "settings"
           ? 17
           : menuScreen === "account" && discordState === "ready"
             ? 6
@@ -1925,6 +1942,7 @@ function preserveHitObstacles(previousLevel, nextLevel) {
 
 let levels = [];
 window.addEventListener("resize", onViewport);
+window.addEventListener("orientationchange", onViewport);
 onViewport();
 
 // -------------------- Collision --------------------
@@ -2248,6 +2266,7 @@ function kill() {
   if (!bestProg[currentLevelIdx] || prog > bestProg[currentLevelIdx]) {
     bestProg[currentLevelIdx] = prog;
     save();
+    submitLeaderboardScore(currentLevelIdx, prog, totalCoins(currentLevelIdx));
   }
   setTimeout(() => {
     if (gameState === "playing" && P.dead) gameState = "dead";
@@ -2260,6 +2279,7 @@ function win() {
   gameState = "complete";
   bestProg[currentLevelIdx] = 100;
   save();
+  submitLeaderboardScore(currentLevelIdx, 100, totalCoins(currentLevelIdx));
   sfxWin();
   const emitSize = playerSize();
   emitP(P.x + emitSize / 2, P.y + emitSize / 2, "#00ff88", 45, 14);
@@ -3624,8 +3644,9 @@ function colorAlpha(c, a) {
 }
 
 function levelMenuLayout() {
-  const top = H * 0.18;
-  const step = 74;
+  const landscape = landscapePhone();
+  const top = landscape ? H * 0.17 : H * 0.18;
+  const step = landscape ? 64 : 74;
   const backY = H - 52;
   const visibleCount = Math.max(1, Math.floor((backY - 14 - top) / step));
   const totalCount = levels.length + editorLevels.length;
@@ -3646,6 +3667,91 @@ function ensureLevelMenuSelectionVisible() {
 function selectMenuLevel(idx) {
   if (idx < levels.length) startLevel(idx);
   else startSavedLevel(idx - levels.length);
+}
+
+function menuEnter(i, stagger = 55, dur = 260) {
+  const t = Math.max(0, Math.min(1, (now() - menuAnimStart - i * stagger) / dur));
+  return 1 - Math.pow(1 - t, 3);
+}
+
+async function submitLeaderboardScore(levelIdx, percent, coins) {
+  if (!supabaseClient || !authUser) return;
+  if (typeof levelIdx !== "number" || levelIdx < 0 || levelIdx >= levels.length) return;
+  const key = String(levelIdx);
+  const t = Date.now();
+  if (t - (lbSubmitAt[key] || 0) < 15000) return;
+  lbSubmitAt[key] = t;
+  const payload = {
+    best_percent: Math.max(0, Math.min(100, Math.round(percent))),
+    coins: Math.max(0, Math.round(coins) || 0),
+    display_name: (playerName || "Player").slice(0, 18),
+  };
+  try {
+    // Preferred path: server-side validation via RPC (active once schema.sql is applied).
+    const { error } = await supabaseClient.rpc("submit_score", {
+      p_level_key: key,
+      p_best_percent: payload.best_percent,
+      p_coins: payload.coins,
+      p_display_name: payload.display_name,
+    });
+    if (!error) return;
+  } catch (e) {
+    // RPC unavailable (e.g. function not created yet) — fall back below.
+  }
+  try {
+    await supabaseClient.from("leaderboard").upsert(
+      {
+        user_id: authUser.id,
+        level_key: key,
+        ...payload,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id,level_key" }
+    );
+  } catch (e) {
+    // Leaderboard submission is best-effort; never block gameplay on it.
+  }
+}
+
+async function loadLeaderboard(idx) {
+  lbLoading = true;
+  lbError = "";
+  try {
+    if (!supabaseClient) {
+      lbRows = null;
+      lbError = "unavailable";
+      return;
+    }
+    const { data, error } = await supabaseClient
+      .from("leaderboard")
+      .select("user_id,display_name,best_percent,coins,updated_at")
+      .eq("level_key", String(idx))
+      .order("best_percent", { ascending: false })
+      .order("coins", { ascending: false })
+      .order("updated_at", { ascending: true })
+      .limit(20);
+    if (lbLevelIdx !== idx) return; // user switched tabs while loading
+    if (error) {
+      lbRows = null;
+      lbError = error.message || "unavailable";
+    } else {
+      lbRows = data || [];
+    }
+  } catch (e) {
+    if (lbLevelIdx === idx) {
+      lbRows = null;
+      lbError = "unavailable";
+    }
+  } finally {
+    if (lbLevelIdx === idx) lbLoading = false;
+  }
+}
+
+function openLeaderboard() {
+  menuScreen = "leaderboard";
+  menuSel = 0;
+  lbLevelIdx = Math.max(0, Math.min(lbLevelIdx, levels.length - 1));
+  loadLeaderboard(lbLevelIdx);
 }
 
 function drawMenu() {
@@ -3687,7 +3793,29 @@ function drawMenu() {
   ctx.globalAlpha = 1;
   ctx.restore();
 
+  // Ambient neon orbs drifting behind the UI
+  const orbT = now() * 0.0004;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const orbDefs = [
+    [W * (0.5 + Math.sin(orbT) * 0.22), H * 0.28, Math.max(W, H) * 0.4, "rgba(88,101,242,0.055)"],
+    [W * (0.5 - Math.sin(orbT * 0.8) * 0.25), H * 0.78, Math.max(W, H) * 0.32, "rgba(0,255,136,0.045)"],
+    [W * (0.15 + Math.cos(orbT * 0.6) * 0.08), H * 0.55, Math.max(W, H) * 0.25, "rgba(255,107,107,0.035)"],
+  ];
+  for (const [ox, oy, or, oc] of orbDefs) {
+    const og = ctx.createRadialGradient(ox, oy, 0, ox, oy, or);
+    og.addColorStop(0, oc);
+    og.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = og;
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.restore();
+
   menuBtns = [];
+  if (menuAnimScreen !== menuScreen) {
+    menuAnimScreen = menuScreen;
+    menuAnimStart = now();
+  }
 
   // Settings cogwheel — top-left corner on list-style menu screens
   if (menuScreen !== "settings" && menuScreen !== "account") {
@@ -3706,8 +3834,11 @@ function drawMenu() {
     menuBtns.push({ x: gx - 4, y: gy - 4, w: gearSize + 8, h: gearSize + 8, act: 98 });
   }
 
+  ctx.save();
+  ctx.globalAlpha = menuEnter(0, 0, 300);
+
   if (menuScreen === "main") {
-    const compact = H < 420;
+    const compact = H < 420 || landscapePhone();
     // Title with double glow
     ctx.save();
     ctx.shadowColor = "#00ff88";
@@ -3716,6 +3847,7 @@ function drawMenu() {
     const titleSize = Math.min(68, W * 0.085, compact ? H * 0.08 : 68);
     ctx.font = `bold ${titleSize}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
+    ctx.letterSpacing = compact ? "4px" : "10px";
     ctx.fillText("NEON DASH", W / 2, compact ? H * 0.1 : H * 0.2, W * 0.94);
     ctx.restore();
 
@@ -3776,9 +3908,11 @@ function drawMenu() {
     ctx.fillRect(0, 0, W, H);
 
     items.forEach((it, i) => {
-      const by = top + i * gap;
+      const enter = menuEnter(i);
+      const by = top + i * gap + (1 - enter) * 18;
       const hov = menuSel === i;
       ctx.save();
+      ctx.globalAlpha = enter;
       if (hov) {
         ctx.shadowColor = it.col;
         ctx.shadowBlur = 18;
@@ -3794,14 +3928,28 @@ function drawMenu() {
       ctx.fillStyle = grd;
       ctx.strokeStyle = hov ? it.col : colorAlpha(it.col, 0.45);
       ctx.lineWidth = hov ? 2.5 : 1.5;
-      rRect(bx, by, bw, bh, 12);
+      rRect(bx, by, bw, bh, 14);
       ctx.fill();
       ctx.stroke();
+      if (hov) {
+        const sweep = ((now() * 0.00035) % 1.3) - 0.15;
+        const sx = bx + sweep * bw * 1.5 - bw * 0.4;
+        const sheen = ctx.createLinearGradient(sx - 30, by, sx + 30, by + bh);
+        sheen.addColorStop(0, "rgba(255,255,255,0)");
+        sheen.addColorStop(0.5, "rgba(255,255,255,0.22)");
+        sheen.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = sheen;
+        rRect(bx, by, bw, bh, 14);
+        ctx.fill();
+      }
       ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = enter;
       ctx.fillStyle = hov ? "#000" : "rgba(255,255,255,0.92)";
       ctx.font = `bold ${Math.min(20, W * 0.028)}px "Segoe UI", system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText(it.label, W / 2, by + bh * 0.64);
+      ctx.restore();
       menuBtns.push({ x: bx, y: by, w: bw, h: bh, act: i });
     });
 
@@ -3820,8 +3968,9 @@ function drawMenu() {
     ctx.shadowColor = "#fff";
     ctx.shadowBlur = 15;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.min(42, W * 0.055)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || H < 400 ? H * 0.09 : 42)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
+    ctx.letterSpacing = "6px";
     ctx.fillText("Select Level", W / 2, H * 0.11);
     ctx.restore();
 
@@ -3835,12 +3984,14 @@ function drawMenu() {
       const lv = isCustom ? editorLevels[customIndex] : levels[i];
       if (!lv) continue;
       const progressKey = isCustom ? "c" + customIndex : i;
-      const by = layout.top + (i - levelMenuScroll) * layout.step;
+      const enter = menuEnter(i - levelMenuScroll, 40, 220);
+      const by = layout.top + (i - levelMenuScroll) * layout.step + (1 - enter) * 16;
       const bh = layout.rowHeight;
       const hov = menuSel === i;
       const best = bestProg[progressKey] || 0;
       const col = best >= 100 ? "#00ff88" : isCustom ? "#44ddff" : `hsl(${lv.hue}, 70%, 50%)`;
       ctx.save();
+      ctx.globalAlpha = enter;
       if (hov) {
         ctx.shadowColor = col;
         ctx.shadowBlur = 18;
@@ -3860,6 +4011,7 @@ function drawMenu() {
       ctx.fill();
       ctx.stroke();
       ctx.restore();
+      ctx.globalAlpha = enter;
 
       // Level name
       ctx.fillStyle = hov ? "#000" : "rgba(255,255,255,0.92)";
@@ -3883,6 +4035,7 @@ function drawMenu() {
         ctx.fillStyle = hov ? "rgba(255,255,255,0.9)" : col;
         ctx.fillRect(pbX, pbY, pbW * (best / 100), pbH);
       }
+      ctx.globalAlpha = 1;
 
       menuBtns.push({ x: bx, y: by, w: bw, h: bh, act: 10 + i });
     }
@@ -3894,44 +4047,55 @@ function drawMenu() {
       ctx.fillText("Scroll to see more levels", W / 2, H * 0.11 + 25);
     }
 
-    // Back button
-    const backBw = Math.min(200, W * 0.28);
-    const backBx = W / 2 - backBw / 2;
+    // Bottom row: Leaderboard + Back
     const backY = layout.backY;
     const bhBack = 42;
-    const hov = menuSel === layout.totalCount;
-    ctx.save();
-    if (hov) {
-      ctx.shadowColor = "#ff4444";
-      ctx.shadowBlur = 14;
+    const btnGap = 10;
+    const lbBw = Math.min(170, W * 0.26);
+    const backBw = Math.min(150, W * 0.24);
+    const rowW = lbBw + btnGap + backBw;
+    const rowX = W / 2 - rowW / 2;
+    const lbX = rowX;
+    const backBx = rowX + lbBw + btnGap;
+    const bottomBtns = [
+      { x: lbX, w: lbBw, act: 97, label: "\u{1F3C6}  Leaderboard", col: "#ffd43b", hov: menuSel === layout.totalCount },
+      { x: backBx, w: backBw, act: 99, label: "\u2190  Back", col: "#ff4444", hov: menuSel === layout.totalCount + 1 },
+    ];
+    for (const b of bottomBtns) {
+      ctx.save();
+      if (b.hov) {
+        ctx.shadowColor = b.col;
+        ctx.shadowBlur = 14;
+      }
+      const grdBack = ctx.createLinearGradient(b.x, backY, b.x, backY + bhBack);
+      if (b.hov) {
+        grdBack.addColorStop(0, b.col);
+        grdBack.addColorStop(1, colorAlpha(b.col, 0.75));
+      } else {
+        grdBack.addColorStop(0, colorAlpha(b.col, 0.12));
+        grdBack.addColorStop(1, colorAlpha(b.col, 0.05));
+      }
+      ctx.fillStyle = grdBack;
+      ctx.strokeStyle = b.hov ? b.col : colorAlpha(b.col, 0.45);
+      ctx.lineWidth = b.hov ? 2.5 : 1.5;
+      rRect(b.x, backY, b.w, bhBack, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = b.hov ? "#000" : "rgba(255,255,255,0.92)";
+      ctx.font = `bold ${Math.min(18, W * 0.024)}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillText(b.label, b.x + b.w / 2, backY + 28);
+      menuBtns.push({ x: b.x, y: backY, w: b.w, h: bhBack, act: b.act });
     }
-    const grdBack = ctx.createLinearGradient(backBx, backY, backBx, backY + bhBack);
-    if (hov) {
-      grdBack.addColorStop(0, "#ff4444");
-      grdBack.addColorStop(1, colorAlpha("#ff4444", 0.75));
-    } else {
-      grdBack.addColorStop(0, colorAlpha("#ff4444", 0.12));
-      grdBack.addColorStop(1, colorAlpha("#ff4444", 0.05));
-    }
-    ctx.fillStyle = grdBack;
-    ctx.strokeStyle = hov ? "#ff4444" : colorAlpha("#ff4444", 0.45);
-    ctx.lineWidth = hov ? 2.5 : 1.5;
-    rRect(backBx, backY, backBw, bhBack, 12);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-    ctx.fillStyle = hov ? "#000" : "rgba(255,255,255,0.92)";
-    ctx.font = `bold ${Math.min(18, W * 0.024)}px "Segoe UI", system-ui, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.fillText("\u2190  Back", W / 2, backY + 28);
-    menuBtns.push({ x: backBx, y: backY, w: backBw, h: bhBack, act: 99 });
   } else if (menuScreen === "community") {
     ctx.save();
     ctx.shadowColor = "#5865F2";
     ctx.shadowBlur = 18;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.min(42, W * 0.055)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || H < 400 ? H * 0.08 : 42)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
+    ctx.letterSpacing = "6px";
     ctx.fillText("Community", W / 2, H * 0.08);
     ctx.restore();
     ctx.fillStyle = "rgba(255,255,255,0.6)";
@@ -3969,11 +4133,14 @@ function drawMenu() {
     ctx.textAlign = "center";
     ctx.fillText("\u2190  Back", W / 2, backY + 28);
     menuBtns.push({ x: backBx, y: backY, w: backBw, h: bhBack, act: 99 });
+  } else if (menuScreen === "leaderboard") {
+    drawLeaderboardMenu();
   } else if (menuScreen === "settings") {
     drawSettingsMenu();
   } else {
     drawAccountMenu();
   }
+  ctx.restore();
 }
 
 function syncDiscordWidget() {
@@ -3984,20 +4151,62 @@ function syncDiscordWidget() {
 }
 
 function drawSettingsMenu() {
-  const compact = H < 400;
+  const compact = H < 400 || landscapePhone();
   const rowHeight = compact ? (coarsePointer ? 40 : 34) : 48;
-  const actionHeight = Math.min(compact ? (coarsePointer ? 40 : 34) : 42, Math.max(28, H * 0.085));
+  const actionHeight = compact
+    ? Math.min(coarsePointer ? 40 : 34, Math.max(26, H * 0.085))
+    : Math.min(42, Math.max(28, H * 0.085));
+  const bw = Math.min(420, W * 0.78);
+  const bx = W / 2 - bw / 2;
+
+  // Compact mode stacks sections sequentially so short landscape screens never overlap
+  let titleY, previewY, previewR, yUser, yApp, colorLabelY, swatchSize, swatchY, controlY, actionY, backY;
+  if (compact) {
+    titleY = H * 0.065;
+    previewY = H * 0.115;
+    previewR = 12;
+    yUser = H * 0.165;
+    yApp = yUser + rowHeight + 6;
+    colorLabelY = yApp + rowHeight + 15;
+    swatchSize = Math.min(
+      44,
+      H * 0.09,
+      (W - 40 - 9 * (PLAYER_COLORS.length - 1)) / PLAYER_COLORS.length
+    );
+    swatchY = colorLabelY + 8;
+    controlY = swatchY + swatchSize + 22;
+    actionY = controlY + actionHeight + 6;
+    backY = actionY + actionHeight + 6;
+  } else {
+    titleY = H * 0.11;
+    previewY = H * 0.17;
+    previewR = 17;
+    yUser = H * 0.23;
+    yApp = H * 0.36;
+    colorLabelY = H * 0.48;
+    swatchSize = Math.min(
+      48,
+      H * 0.1,
+      (W - 40 - 9 * (PLAYER_COLORS.length - 1)) / PLAYER_COLORS.length
+    );
+    swatchY = H * 0.52;
+    controlY = H * 0.68;
+    actionY = Math.max(H * 0.77, controlY + actionHeight + 4);
+    backY = Math.max(H * 0.89, actionY + actionHeight + 8);
+  }
+
   ctx.save();
   ctx.shadowColor = "#aa88ff";
   ctx.shadowBlur = 18;
   ctx.fillStyle = "#fff";
-  ctx.font = `bold ${Math.min(42, W * 0.055)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `bold ${Math.min(42, W * 0.055, compact ? H * 0.075 : 42)}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("Player Settings", W / 2, H * 0.11);
+  ctx.letterSpacing = "6px";
+  ctx.fillText("Player Settings", W / 2, titleY);
   ctx.restore();
 
   ctx.save();
-  ctx.translate(W / 2, H * 0.17);
+  ctx.translate(W / 2, previewY);
   ctx.fillStyle = playerColor;
   ctx.strokeStyle = "#fff";
   ctx.lineWidth = 2;
@@ -4005,32 +4214,30 @@ function drawSettingsMenu() {
   ctx.shadowBlur = 14;
   if (playerSkin === "circle") {
     ctx.beginPath();
-    ctx.arc(0, 0, 17, 0, Math.PI * 2);
+    ctx.arc(0, 0, previewR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else if (playerSkin === "diamond") {
     ctx.beginPath();
-    ctx.moveTo(0, -20);
-    ctx.lineTo(20, 0);
-    ctx.lineTo(0, 20);
-    ctx.lineTo(-20, 0);
+    ctx.moveTo(0, -previewR - 3);
+    ctx.lineTo(previewR + 3, 0);
+    ctx.lineTo(0, previewR + 3);
+    ctx.lineTo(-previewR - 3, 0);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
   } else {
-    ctx.fillRect(-17, -17, 34, 34);
-    ctx.strokeRect(-17, -17, 34, 34);
+    ctx.fillRect(-previewR, -previewR, previewR * 2, previewR * 2);
+    ctx.strokeRect(-previewR, -previewR, previewR * 2, previewR * 2);
   }
   ctx.restore();
 
-  const bw = Math.min(420, W * 0.78);
-  const bx = W / 2 - bw / 2;
   const buttons = [
-    { id: 0, label: "Username: " + playerName, y: H * 0.23 },
+    { id: 0, label: "Username: " + playerName, y: yUser },
     {
       id: 1,
       label: "Appearance: " + PLAYER_SKINS.find((skin) => skin.id === playerSkin).label,
-      y: H * 0.36,
+      y: yApp,
     },
   ];
   buttons.forEach((button) => {
@@ -4049,19 +4256,13 @@ function drawSettingsMenu() {
   });
 
   ctx.fillStyle = "rgba(255,255,255,0.65)";
-  ctx.font = '14px "Segoe UI", system-ui, sans-serif';
+  ctx.font = `${compact ? 11 : 14}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("Choose a color  \u00B7  " + playerColor, W / 2, H * 0.48);
+  ctx.fillText("Choose a color  \u00B7  " + playerColor, W / 2, colorLabelY);
 
   const gap = 9;
-  const swatchSize = Math.min(
-    48,
-    H * 0.1,
-    (W - 40 - gap * (PLAYER_COLORS.length - 1)) / PLAYER_COLORS.length
-  );
   const rowWidth = PLAYER_COLORS.length * swatchSize + (PLAYER_COLORS.length - 1) * gap;
   const startX = (W - rowWidth) / 2;
-  const swatchY = H * 0.52;
   PLAYER_COLORS.forEach((color, i) => {
     const x = startX + i * (swatchSize + gap);
     const selected = playerColor === color.value;
@@ -4078,7 +4279,6 @@ function drawSettingsMenu() {
     menuBtns.push({ x, y: swatchY, w: swatchSize, h: swatchSize, act: i + 2 });
   });
 
-  const controlY = H * 0.68;
   const controlGap = 6;
   const controlWidth = (bw - controlGap * 2) / 3;
   const controls = [
@@ -4107,7 +4307,6 @@ function drawSettingsMenu() {
     menuBtns.push({ x, y: controlY, w: controlWidth, h: actionHeight, act: control.id });
   });
 
-  const actionY = Math.max(H * 0.77, controlY + actionHeight + 4);
   const showInstall = !(window.chrome && window.chrome.webview);
   const actionRow = [{ label: "Custom color", act: 11, col: "#aa88ff" }];
   if (showInstall) actionRow.push({ label: "Install app", act: 17, col: "#00ff88" });
@@ -4130,7 +4329,6 @@ function drawSettingsMenu() {
     menuBtns.push({ x, y: actionY, w: slotW, h: actionHeight, act: b.act });
   });
 
-  const backY = Math.max(H * 0.89, actionY + actionHeight + 8);
   const backW = Math.min(110, bw * 0.26);
   const linkW = Math.floor((bw - backW - 18) / 3);
   const linkRow = [
@@ -4169,8 +4367,8 @@ function drawSettingsMenu() {
 }
 
 function drawAccountMenu() {
-  const compact = H < 400;
-  const rowHeight = Math.min(44, Math.max(28, H * 0.1));
+  const compact = H < 400 || landscapePhone();
+  const rowHeight = Math.min(compact ? 40 : 44, Math.max(26, H * 0.1));
   const gap = rowHeight + (compact ? 3 : 8);
   const bw = Math.min(420, W * 0.78);
   const bx = W / 2 - bw / 2;
@@ -4187,15 +4385,18 @@ function drawAccountMenu() {
     { label: "Sign out", color: "#ff6b6b" },
     { label: "\u2190  Back", color: "#aa88ff" }
   );
-  const top = Math.min(H * 0.32, H - actions.length * gap - 12);
+  const top = compact
+    ? Math.min(H * 0.24, H - actions.length * gap - 8)
+    : Math.min(H * 0.32, H - actions.length * gap - 12);
 
   ctx.save();
   ctx.shadowColor = "#ffd43b";
   ctx.shadowBlur = 18;
   ctx.fillStyle = "#fff";
-  ctx.font = `bold ${Math.min(42, W * 0.055)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `bold ${Math.min(42, W * 0.055, compact ? H * 0.075 : 42)}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("Account", W / 2, H * 0.1);
+  ctx.letterSpacing = "6px";
+  ctx.fillText("Account", W / 2, compact ? H * 0.065 : H * 0.1);
   ctx.restore();
 
   const identityEmail = authUser && (authUser.email || (authUser.user_metadata && authUser.user_metadata.full_name));
@@ -4203,10 +4404,10 @@ function drawAccountMenu() {
   ctx.fillStyle = "rgba(255,255,255,0.82)";
   ctx.font = `${compact ? 12 : 14}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText(identity, W / 2, H * 0.19, W * 0.9);
+  ctx.fillText(identity, W / 2, compact ? H * 0.14 : H * 0.19, W * 0.9);
   ctx.fillStyle = "rgba(255,255,255,0.58)";
   ctx.font = `${compact ? 11 : 13}px "Segoe UI", system-ui, sans-serif`;
-  ctx.fillText(accountMessage, W / 2, H * 0.245, W * 0.92);
+  ctx.fillText(accountMessage, W / 2, compact ? H * 0.175 : H * 0.245, W * 0.92);
 
   actions.forEach((action, index) => {
     const y = top + index * gap;
@@ -4222,6 +4423,156 @@ function drawAccountMenu() {
     ctx.fillText(action.label, W / 2, y + rowHeight * 0.65, bw - 24);
     menuBtns.push({ x: bx, y, w: bw, h: rowHeight, act: index });
   });
+}
+
+function drawLeaderboardMenu() {
+  const compact = H < 400 || landscapePhone();
+  const n = levels.length;
+
+  ctx.save();
+  ctx.shadowColor = "#ffd43b";
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = "#fff";
+  ctx.font = `bold ${Math.min(42, W * 0.055, compact ? H * 0.075 : 42)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.letterSpacing = "6px";
+  ctx.fillText("Leaderboard", W / 2, compact ? H * 0.065 : H * 0.1);
+  ctx.restore();
+
+  ctx.fillStyle = "rgba(255,255,255,0.55)";
+  ctx.font = `${compact ? 11 : 13}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.fillText("Top players per level  ·  sign in to submit scores", W / 2, compact ? H * 0.105 : H * 0.145, W * 0.9);
+
+  // Level tabs
+  const tabH = compact ? 30 : 38;
+  const tabY = compact ? H * 0.14 : H * 0.19;
+  const tabGap = 6;
+  const tabAreaW = Math.min(560, W * 0.84);
+  const tabW = Math.floor((tabAreaW - tabGap * (n - 1)) / n);
+  const tabX0 = W / 2 - (n * tabW + (n - 1) * tabGap) / 2;
+  levels.forEach((lv, i) => {
+    const x = tabX0 + i * (tabW + tabGap);
+    const sel = lbLevelIdx === i;
+    const hov = menuSel === i;
+    ctx.fillStyle = sel ? colorAlpha("#ffd43b", 0.22) : "rgba(255,255,255,0.04)";
+    ctx.strokeStyle = sel || hov ? "#ffd43b" : "rgba(255,255,255,0.2)";
+    ctx.lineWidth = sel || hov ? 2 : 1;
+    rRect(x, tabY, tabW, tabH, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = sel ? "#ffd43b" : "rgba(255,255,255,0.85)";
+    ctx.font = `bold ${compact ? 11 : 14}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillText(lv.name, x + tabW / 2, tabY + tabH * 0.66, tabW - 12);
+    menuBtns.push({ x, y: tabY, w: tabW, h: tabH, act: 90 + i });
+  });
+
+  // Rows
+  const rowH = compact ? 28 : 36;
+  const top = tabY + tabH + (compact ? 8 : 14);
+  const backY = H - (compact ? 56 : 66);
+  const bw = Math.min(560, W * 0.86);
+  const bx = W / 2 - bw / 2;
+  const visible = Math.max(1, Math.floor((backY - 10 - top) / rowH));
+
+  ctx.font = `${compact ? 9 : 11}px "Segoe UI", system-ui, sans-serif`;
+  ctx.fillStyle = "rgba(255,255,255,0.4)";
+  ctx.textAlign = "left";
+  ctx.fillText("#", bx + 8, top - 4);
+  ctx.textAlign = "center";
+  ctx.fillText("Player", W / 2 - bw * 0.18, top - 4);
+  ctx.textAlign = "right";
+  ctx.fillText("Best", bx + bw * 0.78, top - 4);
+  ctx.fillText("◆", bx + bw - 8, top - 4);
+
+  if (lbLoading && !lbRows) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.font = `${compact ? 13 : 16}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText("Loading…", W / 2, top + visible * rowH * 0.4);
+  } else if (!lbRows) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.font = `${compact ? 12 : 15}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText(
+      lbError === "unavailable"
+        ? "Leaderboard unavailable right now"
+        : "Couldn't load leaderboard" + (lbError ? `: ${lbError}` : ""),
+      W / 2,
+      top + visible * rowH * 0.4,
+      W * 0.86
+    );
+  } else if (lbRows.length === 0) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.font = `${compact ? 12 : 15}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText("No scores yet — be the first!", W / 2, top + visible * rowH * 0.4, W * 0.86);
+  } else {
+    const medalCols = ["#ffd43b", "#c8c8d0", "#cd7f32"];
+    lbRows.slice(0, visible).forEach((r, i) => {
+      const y = top + i * rowH;
+      const own = authUser && r.user_id === authUser.id;
+      ctx.fillStyle = own ? colorAlpha("#44ddff", 0.16) : i % 2 ? "rgba(255,255,255,0.03)" : "rgba(255,255,255,0.06)";
+      rRect(bx, y, bw, rowH - 4, 8);
+      ctx.fill();
+      if (own) {
+        ctx.strokeStyle = "#44ddff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.font = `bold ${compact ? 12 : 15}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = i < 3 ? medalCols[i] : "rgba(255,255,255,0.75)";
+      ctx.fillText(String(i + 1), bx + 10, y + rowH * 0.68);
+      ctx.fillStyle = own ? "#44ddff" : "rgba(255,255,255,0.92)";
+      ctx.textAlign = "center";
+      ctx.fillText((r.display_name || "Player") + (own ? "  (you)" : ""), W / 2 - bw * 0.18, y + rowH * 0.68, bw * 0.5);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#00ff88";
+      ctx.fillText(r.best_percent + "%", bx + bw * 0.78, y + rowH * 0.68);
+      ctx.fillStyle = "#ffd43b";
+      ctx.fillText("◆" + (r.coins || 0), bx + bw - 10, y + rowH * 0.68);
+    });
+    if (lbRows.length > visible) {
+      ctx.textAlign = "center";
+      ctx.fillStyle = "rgba(255,255,255,0.4)";
+      ctx.font = `${compact ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
+      ctx.fillText(`… and ${lbRows.length - visible} more (top 20 stored)`, W / 2, backY - 8);
+    }
+  }
+
+  // Back button
+  const backBw = Math.min(200, W * 0.3);
+  const backBx = W / 2 - backBw / 2;
+  const bhBack = compact ? 38 : 44;
+  const by = backY + (compact ? 8 : 10);
+  const hov = menuSel === n;
+  ctx.save();
+  if (hov) {
+    ctx.shadowColor = "#ff4444";
+    ctx.shadowBlur = 14;
+  }
+  const grd = ctx.createLinearGradient(backBx, by, backBx, by + bhBack);
+  if (hov) {
+    grd.addColorStop(0, "#ff4444");
+    grd.addColorStop(1, colorAlpha("#ff4444", 0.75));
+  } else {
+    grd.addColorStop(0, colorAlpha("#ff4444", 0.12));
+    grd.addColorStop(1, colorAlpha("#ff4444", 0.05));
+  }
+  ctx.fillStyle = grd;
+  ctx.strokeStyle = hov ? "#ff4444" : colorAlpha("#ff4444", 0.45);
+  ctx.lineWidth = hov ? 2.5 : 1.5;
+  rRect(backBx, by, backBw, bhBack, 12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = hov ? "#000" : "rgba(255,255,255,0.92)";
+  ctx.font = `bold ${Math.min(compact ? 15 : 18, W * 0.024)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.fillText("←  Back to levels", W / 2, by + bhBack * 0.66);
+  menuBtns.push({ x: backBx, y: by, w: backBw, h: bhBack, act: 99 });
 }
 
 function menuAction() {
@@ -4300,9 +4651,23 @@ function menuAction() {
       menuScreen = "settings";
       menuSel = 12;
     }
+  } else if (menuScreen === "community") {
+    menuScreen = "main";
+    menuSel = 0;
+  } else if (menuScreen === "leaderboard") {
+    const n = levels.length;
+    if (menuSel < n) {
+      lbLevelIdx = menuSel;
+      loadLeaderboard(lbLevelIdx);
+    } else {
+      menuScreen = "levels";
+      menuSel = 0;
+      levelMenuScroll = 0;
+    }
   } else {
     const count = levels.length + editorLevels.length;
     if (menuSel < count) selectMenuLevel(menuSel);
+    else if (menuSel === count) openLeaderboard();
     else {
       menuScreen = "main";
       menuSel = 0;
@@ -4320,6 +4685,21 @@ function menuClickAt(mx, my) {
       } else if (menuScreen === "settings" || menuScreen === "account") {
         menuSel = b.act;
         menuAction();
+      } else if (menuScreen === "leaderboard") {
+        if (b.act >= 90 && b.act < 90 + levels.length) {
+          lbLevelIdx = b.act - 90;
+          loadLeaderboard(lbLevelIdx);
+        } else if (b.act === 99) {
+          menuScreen = "levels";
+          menuSel = 0;
+          levelMenuScroll = 0;
+        } else if (b.act === 98) {
+          menuScreen = "settings";
+          menuSel = 0;
+          settingsMessage = "";
+        }
+      } else if (menuScreen === "levels" && b.act === 97) {
+        openLeaderboard();
       } else if (b.act === 98) {
         menuScreen = "settings";
         menuSel = 0;
@@ -4888,14 +5268,24 @@ function deleteEditorSlot(i) {
 
 function editorBarH() {
   const g = editorToolGeom();
-  return g.rows > 1 ? g.rows * (g.h + g.gap) + 12 : 52;
+  return g.rows > 1 ? g.rows * (g.h + g.gap) + 12 : landscapePhone() ? 46 : 52;
 }
 function editorTopH() {
+  if (landscapePhone()) return editorLevels.length ? 60 : 34;
   return editorLevels.length ? 72 : 42;
 }
 
 function editorToolGeom() {
   const n = ED_TOOLS.length;
+  if (landscapePhone()) {
+    const gap = 3;
+    const pad = 6;
+    const w1 = Math.floor((W - pad * 2 - gap * (n - 1)) / n);
+    if (w1 >= 38) return { cols: n, w: w1, h: 32, rows: 1, gap, pad };
+    const cols = Math.max(4, Math.floor((W - pad * 2 + gap) / (38 + gap)));
+    const w = Math.floor((W - pad * 2 - gap * (cols - 1)) / cols);
+    return { cols, w, h: 30, rows: Math.ceil(n / cols), gap, pad };
+  }
   const touch = coarsePointer && H >= 520;
   const gap = touch ? 6 : 4;
   const pad = touch ? 10 : 8;
@@ -4936,14 +5326,17 @@ function editorTopClick(mx, my) {
     }
   }
   const firstButtonX = buttons.length ? buttons[0].x : W;
-  if (my < 40 && mx < firstButtonX) {
+  const edLandscape = landscapePhone();
+  const titleZone = edLandscape ? 30 : 40;
+  const chipZone = edLandscape ? 34 : 42;
+  if (my < titleZone && mx < firstButtonX) {
     renameEditorLevel();
     return;
   }
-  if (my > 40 && my < editorTopH()) {
+  if (my > chipZone && my < editorTopH()) {
     let x = 12;
     editorLevels.forEach((lv, i) => {
-      const w = Math.min(140, 28 + lv.name.length * 7);
+      const w = Math.min(edLandscape ? 120 : 140, 28 + lv.name.length * 7);
       if (mx >= x && mx <= x + w - 18) loadEditorSlot(i);
       else if (mx >= x + w - 18 && mx <= x + w) deleteEditorSlot(i);
       x += w + 8;
@@ -4961,8 +5354,11 @@ function editorHeaderButtons() {
     { id: "exit", label: "Exit", col: "#ff5566" },
   ];
   const gap = coarsePointer ? 6 : W < 500 ? 3 : 6;
-  const w = Math.min(coarsePointer ? 88 : 64, Math.floor((W - 12 - gap * (labels.length - 1)) / labels.length));
-  const h = H < 500 ? 30 : coarsePointer ? 42 : 26;
+  const w = Math.min(
+    landscapePhone() ? 76 : coarsePointer ? 88 : 64,
+    Math.floor((W - 12 - gap * (labels.length - 1)) / labels.length)
+  );
+  const h = landscapePhone() ? 26 : H < 500 ? 30 : coarsePointer ? 42 : 26;
   const y = 8;
   return labels.map((b, i) => ({
     ...b,
@@ -5015,13 +5411,14 @@ function drawEditorGrid() {
 }
 
 function drawEditorUI() {
+  const edLandscape = landscapePhone();
   ctx.save();
   ctx.fillStyle = "rgba(6,6,14,0.88)";
   ctx.fillRect(0, 0, W, editorTopH());
   ctx.fillStyle = "#fff";
-  ctx.font = 'bold 16px "Segoe UI", system-ui, sans-serif';
+  ctx.font = `bold ${edLandscape ? 13 : 16}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "left";
-  ctx.fillText(edName + "   \u270E   \u00B7   " + edObjs.length, 14, 26);
+  ctx.fillText(edName + "   \u270E   \u00B7   " + edObjs.length, 14, edLandscape ? 20 : 26);
 
   for (const b of editorHeaderButtons()) {
     ctx.fillStyle = "rgba(255,255,255,0.05)";
@@ -5038,20 +5435,22 @@ function drawEditorUI() {
 
   if (editorLevels.length) {
     let x = 12;
-    ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+    const chipY = edLandscape ? 36 : 46;
+    const chipH = edLandscape ? 16 : 20;
+    ctx.font = `${edLandscape ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
     editorLevels.forEach((lv, i) => {
-      const w = Math.min(140, 28 + lv.name.length * 7);
+      const w = Math.min(edLandscape ? 120 : 140, 28 + lv.name.length * 7);
       ctx.fillStyle = i === edSlot ? "rgba(68,221,255,0.18)" : "rgba(255,255,255,0.05)";
       ctx.strokeStyle = i === edSlot ? "#44ddff" : "rgba(255,255,255,0.15)";
-      rRect(x, 46, w, 20, 5);
+      rRect(x, chipY, w, chipH, 5);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#fff";
       ctx.textAlign = "left";
-      ctx.fillText(lv.name, x + 6, 60);
+      ctx.fillText(lv.name, x + 6, chipY + (edLandscape ? 11 : 14));
       ctx.fillStyle = "#ff6677";
       ctx.textAlign = "right";
-      ctx.fillText("\u00D7", x + w - 4, 60);
+      ctx.fillText("\u00D7", x + w - 4, chipY + (edLandscape ? 11 : 14));
       x += w + 8;
     });
   }

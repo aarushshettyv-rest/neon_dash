@@ -128,3 +128,16 @@ canvas {
   border: 0;
   border-radius: 12px;
 }
+
+@media (orientation: landscape) and (max-height: 540px) {
+  #discord-widget {
+    top: 72px;
+    transform: translateX(-50%);
+    width: min(340px, 62vw);
+  }
+
+  #discord-widget iframe {
+    height: calc(100vh - 152px);
+    min-height: 170px;
+  }
+}
