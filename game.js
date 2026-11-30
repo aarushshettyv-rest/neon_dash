@@ -68,6 +68,7 @@ let gameState = "menu"; // menu | playing | paused | dead | complete | editor
 let menuScreen = "main"; // main | levels | settings | account | community | leaderboard
 let lbLevelIdx = 0;
 let lbRows = null; // null = not loaded / unavailable
+let lbOwn = null; // signed-in player's rank/score on current tab
 let lbLoading = false;
 let lbError = "";
 const lbSubmitAt = {};
@@ -1054,7 +1055,7 @@ window.addEventListener("keydown", (e) => {
         : menuScreen === "levels"
         ? levels.length + editorLevels.length + 1
         : menuScreen === "leaderboard"
-          ? levels.length
+          ? levels.length + 1
           : menuScreen === "settings"
           ? 17
           : menuScreen === "account" && discordState === "ready"
@@ -1697,7 +1698,7 @@ function makeCursor() {
 }
 
 function makeLevels() {
-  return [buildLevel1(), buildLevel2(), buildLevel3()];
+  return [buildLevel1(), buildLevel2(), buildLevel3(), buildLevel4()];
 }
 
 function buildLevel1() {
@@ -1896,6 +1897,70 @@ function buildLevel3() {
   L.finish();
   L.dress();
   return { name: "Spectral Drift", hue: 350, obs: L.obs(), len: L.len(), coins: 3 };
+}
+
+function buildLevel4() {
+  const L = makeCursor();
+  L.skip(3);
+  L.setSpeed("fast");
+  for (let i = 0; i < 3; i++) {
+    L.pair();
+    L.skip(2);
+  }
+  L.triple();
+  L.skip(2);
+  L.spikeD();
+  L.skip(1.4);
+  L.spikeD();
+  L.skip(2);
+  L.block(50, 56);
+  L.skip(2);
+  L.setSpeed("normal");
+  L.gap(150);
+  L.skip(2);
+  L.pad();
+  {
+    const px = L.x();
+    L.put({ type: "plat", x: px + 90, y: groundY - 105, w: 360, h: 16 });
+    L.put({ type: "spike", x: px + 280, surfY: groundY - 105 });
+    L.put({ type: "coin", id: 0, x: px + 120, y: groundY - 155 });
+  }
+  L.skip(5);
+  L.ship();
+  {
+    const step = 0.6;
+    const bw = Math.ceil(beatDist(BASE_SPEED) * step) + 4;
+    for (let i = 0; i < 30; i++) {
+      const mid = 0.5 + Math.sin(i * 0.45) * 0.06;
+      L.gate(mid, 0.46, bw);
+      if (i === 15) {
+        const span = Math.max(180, groundY - CEIL_Y);
+        L.put({ type: "coin", id: 1, x: L.x() + bw * 0.5, y: CEIL_Y + span * mid });
+      }
+      L.skip(step);
+    }
+  }
+  L.cube();
+  L.skip(1);
+  L.setSpeed("veryfast");
+  for (let i = 0; i < 6; i++) {
+    if (i === 1 || i === 4) L.pair();
+    else L.spike();
+    L.skip(2);
+  }
+  L.setSpeed("normal");
+  L.gap(170);
+  L.skip(2);
+  L.put({ type: "orb", x: L.x() + 40, y: groundY - 110 });
+  L.put({ type: "coin", id: 2, x: L.x() + 76, y: groundY - 158 });
+  L.skip(2);
+  L.saw(24, 16);
+  L.skip(2);
+  L.pair();
+  L.skip(2);
+  L.finish();
+  L.dress();
+  return { name: "Neon Gauntlet", hue: 30, obs: L.obs(), len: L.len(), coins: 3 };
 }
 
 function onViewport() {
@@ -2267,6 +2332,7 @@ function kill() {
     bestProg[currentLevelIdx] = prog;
     save();
     submitLeaderboardScore(currentLevelIdx, prog, totalCoins(currentLevelIdx));
+    submitAggregateScore();
   }
   setTimeout(() => {
     if (gameState === "playing" && P.dead) gameState = "dead";
@@ -2280,6 +2346,7 @@ function win() {
   bestProg[currentLevelIdx] = 100;
   save();
   submitLeaderboardScore(currentLevelIdx, 100, totalCoins(currentLevelIdx));
+  submitAggregateScore();
   sfxWin();
   const emitSize = playerSize();
   emitP(P.x + emitSize / 2, P.y + emitSize / 2, "#00ff88", 45, 14);
@@ -3674,15 +3741,13 @@ function menuEnter(i, stagger = 55, dur = 260) {
   return 1 - Math.pow(1 - t, 3);
 }
 
-async function submitLeaderboardScore(levelIdx, percent, coins) {
+async function submitScoreEntry(key, percent, coins) {
   if (!supabaseClient || !authUser) return;
-  if (typeof levelIdx !== "number" || levelIdx < 0 || levelIdx >= levels.length) return;
-  const key = String(levelIdx);
   const t = Date.now();
   if (t - (lbSubmitAt[key] || 0) < 15000) return;
   lbSubmitAt[key] = t;
   const payload = {
-    best_percent: Math.max(0, Math.min(100, Math.round(percent))),
+    best_percent: Math.max(0, Math.round(percent)),
     coins: Math.max(0, Math.round(coins) || 0),
     display_name: (playerName || "Player").slice(0, 18),
   };
@@ -3713,19 +3778,42 @@ async function submitLeaderboardScore(levelIdx, percent, coins) {
   }
 }
 
+function submitLeaderboardScore(levelIdx, percent, coins) {
+  if (typeof levelIdx !== "number" || levelIdx < 0 || levelIdx >= levels.length) return;
+  const pct = Math.min(100, Math.max(0, percent));
+  submitScoreEntry(String(levelIdx), pct, coins);
+}
+
+function submitAggregateScore() {
+  let total = 0;
+  let coins = 0;
+  for (let i = 0; i < levels.length; i++) {
+    total += bestProg[i] || 0;
+    coins += totalCoins(i);
+  }
+  if (total <= 0) return;
+  submitScoreEntry("all", total, coins);
+}
+
+function lbKeyFor(idx) {
+  return idx >= levels.length ? "all" : String(idx);
+}
+
 async function loadLeaderboard(idx) {
   lbLoading = true;
   lbError = "";
+  lbOwn = null;
   try {
     if (!supabaseClient) {
       lbRows = null;
       lbError = "unavailable";
       return;
     }
+    const key = lbKeyFor(idx);
     const { data, error } = await supabaseClient
       .from("leaderboard")
       .select("user_id,display_name,best_percent,coins,updated_at")
-      .eq("level_key", String(idx))
+      .eq("level_key", key)
       .order("best_percent", { ascending: false })
       .order("coins", { ascending: false })
       .order("updated_at", { ascending: true })
@@ -3734,8 +3822,30 @@ async function loadLeaderboard(idx) {
     if (error) {
       lbRows = null;
       lbError = error.message || "unavailable";
-    } else {
-      lbRows = data || [];
+      return;
+    }
+    lbRows = data || [];
+
+    // Look up the signed-in player's own rank on this board.
+    if (authUser) {
+      const { data: mine } = await supabaseClient
+        .from("leaderboard")
+        .select("best_percent,coins")
+        .eq("user_id", authUser.id)
+        .eq("level_key", key)
+        .maybeSingle();
+      if (lbLevelIdx !== idx) return;
+      if (mine) {
+        const { count } = await supabaseClient
+          .from("leaderboard")
+          .select("*", { count: "exact", head: true })
+          .eq("level_key", key)
+          .or(
+            `best_percent.gt.${mine.best_percent},and(best_percent.eq.${mine.best_percent},coins.gt.${mine.coins})`
+          );
+        if (lbLevelIdx !== idx) return;
+        lbOwn = { rank: (count || 0) + 1, best_percent: mine.best_percent, coins: mine.coins };
+      }
     }
   } catch (e) {
     if (lbLevelIdx === idx) {
@@ -3750,7 +3860,7 @@ async function loadLeaderboard(idx) {
 function openLeaderboard() {
   menuScreen = "leaderboard";
   menuSel = 0;
-  lbLevelIdx = Math.max(0, Math.min(lbLevelIdx, levels.length - 1));
+  lbLevelIdx = Math.max(0, Math.min(lbLevelIdx, levels.length));
   loadLeaderboard(lbLevelIdx);
 }
 
@@ -4019,7 +4129,7 @@ function drawMenu() {
       ctx.textAlign = "center";
       ctx.fillText(lv.name, W / 2, by + 25, bw - 28);
 
-      const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard"][i];
+      const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard", "Expert"][i];
       ctx.font = `${Math.min(14, W * 0.018)}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.45)";
       ctx.fillText(
@@ -4427,7 +4537,7 @@ function drawAccountMenu() {
 
 function drawLeaderboardMenu() {
   const compact = H < 400 || landscapePhone();
-  const n = levels.length;
+  const n = levels.length + 1; // level tabs + "All Levels"
 
   ctx.save();
   ctx.shadowColor = "#ffd43b";
@@ -4451,7 +4561,7 @@ function drawLeaderboardMenu() {
   const tabAreaW = Math.min(560, W * 0.84);
   const tabW = Math.floor((tabAreaW - tabGap * (n - 1)) / n);
   const tabX0 = W / 2 - (n * tabW + (n - 1) * tabGap) / 2;
-  levels.forEach((lv, i) => {
+  for (let i = 0; i < n; i++) {
     const x = tabX0 + i * (tabW + tabGap);
     const sel = lbLevelIdx === i;
     const hov = menuSel === i;
@@ -4464,9 +4574,10 @@ function drawLeaderboardMenu() {
     ctx.fillStyle = sel ? "#ffd43b" : "rgba(255,255,255,0.85)";
     ctx.font = `bold ${compact ? 11 : 14}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
-    ctx.fillText(lv.name, x + tabW / 2, tabY + tabH * 0.66, tabW - 12);
+    const label = i < levels.length ? levels[i].name : "All Levels";
+    ctx.fillText(label, x + tabW / 2, tabY + tabH * 0.66, tabW - 12);
     menuBtns.push({ x, y: tabY, w: tabW, h: tabH, act: 90 + i });
-  });
+  }
 
   // Rows
   const rowH = compact ? 28 : 36;
@@ -4540,6 +4651,19 @@ function drawLeaderboardMenu() {
       ctx.font = `${compact ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillText(`… and ${lbRows.length - visible} more (top 20 stored)`, W / 2, backY - 8);
     }
+  }
+
+  // Signed-in player's own rank on this board
+  if (lbOwn && authUser) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#44ddff";
+    ctx.font = `bold ${compact ? 11 : 13}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillText(
+      `Your rank: #${lbOwn.rank}  ·  ${lbOwn.best_percent}%  ·  ◆${lbOwn.coins}`,
+      W / 2,
+      backY - (compact ? 24 : 30),
+      W * 0.9
+    );
   }
 
   // Back button
@@ -4655,7 +4779,7 @@ function menuAction() {
     menuScreen = "main";
     menuSel = 0;
   } else if (menuScreen === "leaderboard") {
-    const n = levels.length;
+    const n = levels.length + 1;
     if (menuSel < n) {
       lbLevelIdx = menuSel;
       loadLeaderboard(lbLevelIdx);
@@ -4686,7 +4810,7 @@ function menuClickAt(mx, my) {
         menuSel = b.act;
         menuAction();
       } else if (menuScreen === "leaderboard") {
-        if (b.act >= 90 && b.act < 90 + levels.length) {
+        if (b.act >= 90 && b.act <= 90 + levels.length) {
           lbLevelIdx = b.act - 90;
           loadLeaderboard(lbLevelIdx);
         } else if (b.act === 99) {
