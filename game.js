@@ -674,18 +674,51 @@ window.addEventListener("beforeinstallprompt", (e) => {
   deferredInstallPrompt = e;
 });
 
+function isPwaInstalled() {
+  return Boolean(
+    window.matchMedia?.("(display-mode: standalone)").matches ||
+    navigator.standalone ||
+    (window.chrome && window.chrome.webview)
+  );
+}
+
 async function installPwa() {
-  if (window.chrome && window.chrome.webview) return; // already a desktop app
-  if (!deferredInstallPrompt) {
-    showSettingsMessage("Use your browser's install/install-app option", true);
+  if (isPwaInstalled()) {
+    showSettingsMessage("Neon Dash is already installed", true);
     return;
   }
-  deferredInstallPrompt.prompt();
-  try {
-    await deferredInstallPrompt.userChoice;
-  } catch (e) {}
+  if (!deferredInstallPrompt) {
+    const isAppleMobile =
+      /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    showSettingsMessage(
+      isAppleMobile
+        ? "Tap Share, then Add to Home Screen"
+        : "Choose Install app from your browser menu",
+      true
+    );
+    return;
+  }
+
+  const prompt = deferredInstallPrompt;
   deferredInstallPrompt = null;
+  try {
+    await prompt.prompt();
+    const choice = await prompt.userChoice;
+    showSettingsMessage(
+      choice.outcome === "accepted" ? "Installing Neon Dash..." : "Install canceled",
+      true
+    );
+  } catch (error) {
+    console.error("[pwa] Install prompt failed:", error);
+    showSettingsMessage("Couldn't open install prompt; use your browser menu", true);
+  }
 }
+
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  showSettingsMessage("Neon Dash installed", true);
+});
 
 // -------------------- Desktop app presence (WebView2 -> Discord IPC) --------------------
 let desktopRpcStatus = "";
@@ -4427,7 +4460,13 @@ function drawSettingsMenu() {
 
   const showInstall = !(window.chrome && window.chrome.webview);
   const actionRow = [{ label: "Custom color", act: 11, col: "#aa88ff" }];
-  if (showInstall) actionRow.push({ label: "Install app", act: 17, col: "#00ff88" });
+  if (showInstall) {
+    actionRow.push({
+      label: isPwaInstalled() ? "Installed" : "Install app",
+      act: 17,
+      col: "#00ff88",
+    });
+  }
   actionRow.push({ label: "Account", act: 12, col: "#ffd43b" });
   const slotGap = 6;
   const slotW = Math.floor((bw - slotGap * (actionRow.length - 1)) / actionRow.length);
