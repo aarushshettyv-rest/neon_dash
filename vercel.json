@@ -1,0 +1,11 @@
+{
+  "functions": {
+    "api/verify-score.js": {
+      "includeFiles": [
+        "game.js",
+        "demonic-saw.js",
+        "replay-format.js"
+      ]
+    }
+  }
+}

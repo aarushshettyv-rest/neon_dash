@@ -22,8 +22,10 @@
 <p><small>Last updated: November 22, 2026</small></p>
 
 <h2>What we collect</h2>
-<p><strong>Nothing by default.</strong> Neon Dash stores your progress, settings, and custom levels in your browser's local storage. This data never leaves your device.</p>
-<p>If you create an account, we store your email address and game save data (progress, coins, ghosts, editor levels) in our database provider, Supabase, to enable cloud saves and cross-device sync. If you sign in with Discord, Discord shares your basic profile information (username and avatar) with us.</p>
+<p>Without an account, Neon Dash stores your progress, settings, and custom levels in your browser's local storage. This local data stays on your device.</p>
+<p>If you create an account, Supabase stores your email address and cloud game saves. The Player Hub also stores your username, selected skin/cosmetics, orb balance, achievements, and a recent activity timestamp used for online status. Player profiles are private by default; making a profile public lets other players search for and view its profile details, progress, badges, orbs, and optional social link. Leaderboard scores are public.</p>
+<p>Levels you publish are available to other players to browse and load. Reports about hosted levels are stored for moderation. If you sign in with Discord, Discord shares basic profile information with us.</p>
+<p>Email account sign-in and sign-up use hCaptcha when CAPTCHA protection is enabled. hCaptcha may process browser, device, and challenge-response data to distinguish people from automated traffic; see <a href="https://www.hcaptcha.com/privacy">hCaptcha's privacy policy</a>.</p>
 
 <h2>What we don't do</h2>
 <ul>
@@ -35,13 +37,14 @@
 
 <h2>Third-party services</h2>
 <ul>
-  <li><strong>Supabase</strong> — hosts authentication and cloud save data.</li>
+  <li><strong>Supabase</strong> — hosts authentication, cloud saves, profiles, economy records, and community levels.</li>
+  <li><strong>hCaptcha</strong> — helps protect email sign-in and sign-up from automated traffic when CAPTCHA protection is enabled.</li>
   <li><strong>Vercel</strong> — hosts the website.</li>
   <li><strong>Discord</strong> — if you play inside Discord or sign in with Discord, Discord's own privacy policy applies to their platform data.</li>
 </ul>
 
 <h2>Your controls</h2>
-<p>You can delete your account and all associated cloud save data at any time from Settings &rarr; Account in the game. You can also clear all locally stored data by clearing your browser's site data.</p>
+<p>You can delete your account and its associated cloud data from Settings &rarr; Account. This removes your profile and hosted levels. You can also clear locally stored data by clearing your browser's site data.</p>
 
 <h2>Children</h2>
 <p>Neon Dash is a free game suitable for all ages. We do not knowingly collect personal information from children.</p>

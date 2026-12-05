@@ -110,18 +110,54 @@ global.matchMedia = (q) => ({
 windowStub.matchMedia = global.matchMedia;
 
 const code =
+  fs.readFileSync("replay-format.js", "utf8") +
+  "\n" +
   fs.readFileSync("demonic-saw.js", "utf8") +
   "\n" +
   fs.readFileSync("game.js", "utf8");
 const hook = `
 ;globalThis.__G = {
-  setWH(w, h) { W = w; H = h; groundY = Math.floor(H * GROUND_RATIO); },
+  setWH(w, h) {
+    W = viewportWidth = w;
+    H = viewportHeight = h;
+    screenScale = 1;
+    groundY = Math.floor(H * GROUND_RATIO);
+  },
+  resizeTo(w, h) {
+    window.innerWidth = w;
+    window.innerHeight = h;
+    resize();
+    return { width: W, height: H, groundY, scale: screenScale };
+  },
+  worldPoint(x, y) { return worldPoint(x, y); },
   draw() { drawMenu(); },
   setScreen(s) { menuScreen = s; menuAnimScreen = ""; menuAnimStart = 0; },
   get screen() { return menuScreen; },
   get btns() { return menuBtns; },
   get editorLevels() { return editorLevels; },
   get levels() { return levels; },
+  get gameState() { return gameState; },
+  builtLevelNames() { return makeLevels().map((level) => level.name); },
+  startLevel(index) { startLevel(index); },
+  setMenuPointer(point) { menuPointer = point; },
+  pointerOver(x, y, w, h) { return isMenuPointerOver(x, y, w, h); },
+  captureReplayTest({ practice, editor, jump, accelerate, brake }) {
+    currentLevelIdx = 0;
+    practiceMode = practice;
+    editorTesting = editor;
+    inputHeld = jump;
+    for (const key of Object.keys(heldKeys)) delete heldKeys[key];
+    if (accelerate) heldKeys.ArrowRight = true;
+    if (brake) heldKeys.ArrowLeft = true;
+    beginRankedReplay();
+    recordRankedReplayFrame();
+    const result = finishRankedReplay();
+    practiceMode = false;
+    editorTesting = false;
+    inputHeld = false;
+    for (const key of Object.keys(heldKeys)) delete heldKeys[key];
+    return result;
+  },
   editorGeom() { return editorToolGeom(); },
   editorBar() { return editorBarH(); },
   editorTop() { return editorTopH(); },
@@ -131,6 +167,21 @@ const hook = `
 eval(code + hook);
 
 const G = globalThis.__G;
+if (!G.builtLevelNames().includes("Demonic-Saw")) {
+  console.log("FAIL Demonic-Saw is missing from built-in levels");
+  process.exitCode = 1;
+} else {
+  console.log("ok Demonic-Saw is included in built-in levels");
+}
+
+G.setScreen("main");
+G.setMenuPointer({ x: 100, y: 100 });
+if (!G.pointerOver(50, 50, 100, 100)) {
+  console.log("FAIL canvas menu pointer hover hit test");
+  process.exitCode = 1;
+} else {
+  console.log("ok canvas menu hover hit testing");
+}
 
 const SIZES = [
   [390, 844, "portrait phone"],
@@ -144,9 +195,56 @@ const SIZES = [
   [1440, 900, "desktop"],
   [900, 500, "short desktop window"],
 ];
-const SCREENS = ["main", "levels", "leaderboard", "settings", "account", "community"];
 
 let failures = 0;
+const captured = G.captureReplayTest({
+  practice: false,
+  editor: false,
+  jump: true,
+  accelerate: true,
+  brake: true,
+});
+if (
+  !captured ||
+  !windowStub.NDReplayFormat.isValid(captured) ||
+  captured.initialJumpHeld !== true ||
+  captured.frames !== 1 ||
+  captured.runs[0][0] !== 7
+) {
+  console.log("FAIL ranked replay captures per-frame inputs");
+  failures++;
+} else console.log("ok ranked replay captures per-frame inputs");
+
+for (const mode of [
+  { practice: true, editor: false },
+  { practice: false, editor: true },
+]) {
+  const excluded = G.captureReplayTest({
+    ...mode,
+    jump: true,
+    accelerate: false,
+    brake: false,
+  });
+  if (excluded !== null) {
+    console.log("FAIL practice/editor run excluded from ranked replay");
+    failures++;
+    break;
+  }
+}
+if (failures === 0) console.log("ok practice/editor runs excluded from ranked replay");
+
+for (const [w, h, label] of SIZES) {
+  const viewport = G.resizeTo(w, h);
+  const point = G.worldPoint(100 * viewport.scale, 200 * viewport.scale);
+  if (viewport.height !== 720 || viewport.groundY !== 561 ||
+      Math.abs(point.x - 100) > 0.001 || Math.abs(point.y - 200) > 0.001) {
+    console.log(`FAIL ${label} fixed world geometry`);
+    failures++;
+  } else console.log(`ok fixed world ${label} ${w}x${h}`);
+}
+
+const SCREENS = ["main", "levels", "leaderboard", "settings", "account", "community"];
+
 function overlap(a, b) {
   const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
   const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
@@ -204,6 +302,14 @@ for (const [w, h, label] of SIZES) {
   } else {
     console.log(`ok   editor ${label} ${w}x${h} landscape=${G.landscape()} tools=${g.cols}x${g.rows} ${g.w}x${g.h} bar=${bar} top=${topH}`);
   }
+}
+
+G.startLevel(1);
+if (G.gameState !== "playing") {
+  failures++;
+  console.log("FAIL built-in levels remain accessible without completing earlier levels");
+} else {
+  console.log("ok built-in levels remain accessible without completing earlier levels");
 }
 
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");

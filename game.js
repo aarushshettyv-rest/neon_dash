@@ -9,28 +9,39 @@ const ctx = canvas.getContext("2d");
 
 // -------------------- Screen --------------------
 let W, H, groundY;
+let viewportWidth = 0;
+let viewportHeight = 0;
+let screenScale = 1;
+const WORLD_HEIGHT = 720; // Shared simulation space, scaled to each device viewport.
 const GROUND_RATIO = 0.78;
 const CEIL_Y = 40;
 const ED_GRID = 30;
 
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  W = window.innerWidth;
-  H = window.innerHeight;
-  canvas.width = Math.round(W * dpr);
-  canvas.height = Math.round(H * dpr);
-  canvas.style.width = W + "px";
-  canvas.style.height = H + "px";
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  viewportWidth = window.innerWidth;
+  viewportHeight = Math.max(1, window.innerHeight);
+  screenScale = viewportHeight / WORLD_HEIGHT;
+  W = viewportWidth / screenScale;
+  H = WORLD_HEIGHT;
+  canvas.width = Math.round(viewportWidth * dpr);
+  canvas.height = Math.round(viewportHeight * dpr);
+  canvas.style.width = viewportWidth + "px";
+  canvas.style.height = viewportHeight + "px";
+  ctx.setTransform(dpr * screenScale, 0, 0, dpr * screenScale, 0, 0);
   groundY = Math.floor(H * GROUND_RATIO);
 }
 resize();
+
+function worldPoint(clientX, clientY) {
+  return { x: clientX / screenScale, y: clientY / screenScale };
+}
 
 const coarsePointer =
   typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
 function landscapePhone() {
-  return coarsePointer && W > H && H < 560;
+  return coarsePointer && viewportWidth > viewportHeight && viewportHeight < 560;
 }
 
 // -------------------- Constants --------------------
@@ -121,6 +132,8 @@ let activeGhostKey = null;
 let ghostFrame = 0;
 let runGhostPoints = [];
 let ghostRunGroundY = 0;
+let rankedReplayRecorder = null;
+let lastRankedReplay = null;
 const AUDIO_VOLUME_STEPS = [0, 0.25, 0.5, 0.75, 1];
 let ghostReplayVisible = true;
 let musicVolume = 0.75;
@@ -130,6 +143,9 @@ let authUser = null;
 let cloudSaveTimer = null;
 let accountMessage = "Supabase is not configured";
 let authFormMode = "signin";
+let authCaptchaWidgetId = null;
+let authCaptchaToken = "";
+let authCaptchaWaitTimer = null;
 const PLAYER_SKINS = [
   { id: "cube", label: "Cube" },
   { id: "diamond", label: "Diamond" },
@@ -146,6 +162,10 @@ const PLAYER_COLORS = [
 let playerName = "Player";
 let playerSkin = "cube";
 let playerColor = "#00E5FF";
+let playerGradientItem = null;
+let playerEffectItem = null;
+let playerGradientData = null;
+let playerEffectData = null;
 let settingsMessage = "";
 let settingsMessageT = 0;
 function normalizeVolume(value, fallback) {
@@ -194,6 +214,8 @@ try {
   if (typeof profile.color === "string" && /^#[0-9a-f]{6}$/i.test(profile.color)) {
     playerColor = profile.color.toUpperCase();
   }
+  if (typeof profile.gradientItem === "string") playerGradientItem = profile.gradientItem;
+  if (typeof profile.effectItem === "string") playerEffectItem = profile.effectItem;
 } catch (e) {}
 try {
   const ghosts = JSON.parse(localStorage.getItem("gd_ghosts") || "{}");
@@ -208,7 +230,13 @@ function savePlayerProfile() {
   try {
     localStorage.setItem(
       "gd_profile",
-      JSON.stringify({ name: playerName, skin: playerSkin, color: playerColor })
+      JSON.stringify({
+        name: playerName,
+        skin: playerSkin,
+        color: playerColor,
+        gradientItem: playerGradientItem,
+        effectItem: playerEffectItem,
+      })
     );
     queueCloudSave();
     return true;
@@ -324,12 +352,9 @@ async function uploadCloudSave() {
   if (!supabaseClient || !authUser) return;
   const userId = authUser.id;
   try {
-    const { error } = await supabaseClient
-      .from("player_saves")
-      .upsert(
-        { user_id: userId, save_data: makeCloudSnapshot(), updated_at: new Date().toISOString() },
-        { onConflict: "user_id" }
-      );
+    const { error } = await supabaseClient.rpc("save_player_snapshot", {
+      p_save_data: makeCloudSnapshot(),
+    });
     if (authUser && authUser.id === userId) {
       showAccountMessage(error ? `Cloud save failed: ${error.message}` : "Cloud save synced");
     }
@@ -387,7 +412,17 @@ function handleAuthSession(session) {
   if (authUser) {
     showAccountMessage("Loading cloud save");
     const userId = authUser.id;
-    loadCloudSave(userId);
+    loadCloudSave(userId).then(() => {
+      if (authUser && authUser.id === userId && window.NDCommunity) {
+        window.NDCommunity.syncProfile().catch((error) => {
+          console.warn("[profile] Could not sync server profile:", error.message);
+        });
+      }
+    }).catch((error) => {
+      if (authUser && authUser.id === userId) {
+        showAccountMessage(`Cloud save failed: ${error.message}`);
+      }
+    });
   } else {
     if (cloudSaveTimer !== null) clearTimeout(cloudSaveTimer);
     cloudSaveTimer = null;
@@ -398,6 +433,83 @@ function handleAuthSession(session) {
 function closeAuthDialog() {
   const modal = document.getElementById("auth-modal");
   if (modal) modal.hidden = true;
+  resetAuthCaptcha();
+}
+
+function resetAuthCaptcha() {
+  authCaptchaToken = "";
+  const submit = document.getElementById("auth-submit");
+  if (submit) submit.disabled = true;
+  if (authCaptchaWidgetId !== null && window.hcaptcha) {
+    try {
+      window.hcaptcha.reset(authCaptchaWidgetId);
+    } catch (error) {
+      console.warn("[auth] Could not reset hCaptcha:", error);
+    }
+  }
+}
+
+function configureAuthCaptcha() {
+  const error = document.getElementById("auth-error");
+  const submit = document.getElementById("auth-submit");
+  const config = window.GD_SUPABASE_CONFIG;
+  const siteKey = config && typeof config.captchaSiteKey === "string"
+    ? config.captchaSiteKey.trim()
+    : "";
+  if (!siteKey) {
+    submit.disabled = true;
+    error.textContent = "Add your public hCaptcha site key to supabase-config.js.";
+    return;
+  }
+  if (!window.hcaptcha || typeof window.hcaptcha.render !== "function") {
+    submit.disabled = true;
+    error.textContent = "Loading hCaptcha…";
+    window.addEventListener("hcaptcha-ready", configureAuthCaptcha, { once: true });
+    if (authCaptchaWaitTimer !== null) clearTimeout(authCaptchaWaitTimer);
+    authCaptchaWaitTimer = setTimeout(() => {
+      authCaptchaWaitTimer = null;
+      if (!window.hcaptcha || typeof window.hcaptcha.render !== "function") {
+        error.textContent = "hCaptcha did not load. Check your connection and refresh.";
+      }
+    }, 10000);
+    return;
+  }
+  if (authCaptchaWaitTimer !== null) {
+    clearTimeout(authCaptchaWaitTimer);
+    authCaptchaWaitTimer = null;
+  }
+  authCaptchaToken = "";
+  submit.disabled = true;
+  try {
+    if (authCaptchaWidgetId === null) {
+      authCaptchaWidgetId = window.hcaptcha.render("auth-captcha", {
+        sitekey: siteKey,
+        size: window.innerWidth < 400 ? "compact" : "normal",
+        callback: (token) => {
+          authCaptchaToken = token;
+          submit.disabled = !token;
+          error.textContent = "";
+        },
+        "expired-callback": () => {
+          authCaptchaToken = "";
+          submit.disabled = true;
+          error.textContent = "Verification expired. Complete hCaptcha again.";
+        },
+        "error-callback": () => {
+          authCaptchaToken = "";
+          submit.disabled = true;
+          error.textContent = "hCaptcha failed to load. Check your connection and retry.";
+        },
+      });
+    } else {
+      window.hcaptcha.reset(authCaptchaWidgetId);
+    }
+    error.textContent = "";
+  } catch (captchaError) {
+    submit.disabled = true;
+    error.textContent = "Could not start hCaptcha. Check the site key and allowed domains.";
+    console.error("[auth] hCaptcha setup failed:", captchaError);
+  }
 }
 
 function openEmailAuth(mode) {
@@ -422,6 +534,7 @@ function openEmailAuth(mode) {
   error.textContent = "";
   form.reset();
   modal.hidden = false;
+  configureAuthCaptcha();
   document.getElementById("auth-email").focus();
 }
 
@@ -432,19 +545,32 @@ async function submitEmailAuth(event) {
   const password = document.getElementById("auth-password").value;
   const errorEl = document.getElementById("auth-error");
   const submit = document.getElementById("auth-submit");
+  const captchaToken = authCaptchaToken;
+  if (!captchaToken) {
+    errorEl.textContent = "Complete the hCaptcha challenge before continuing.";
+    return;
+  }
   submit.disabled = true;
   errorEl.textContent = "";
   let result;
   try {
     result = authFormMode === "signup"
-      ? await supabaseClient.auth.signUp({ email, password })
-      : await supabaseClient.auth.signInWithPassword({ email, password });
+      ? await supabaseClient.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: window.location.origin, captchaToken },
+        })
+      : await supabaseClient.auth.signInWithPassword({
+          email,
+          password,
+          options: { captchaToken },
+        });
   } catch (error) {
-    submit.disabled = false;
+    resetAuthCaptcha();
     errorEl.textContent = error.message || "Authentication request failed";
     return;
   }
-  submit.disabled = false;
+  resetAuthCaptcha();
   if (result.error) {
     errorEl.textContent = result.error.message;
     return;
@@ -509,9 +635,89 @@ function initializeSupabase() {
   }
   try {
     supabaseClient = window.supabase.createClient(config.url, config.anonKey);
+    if (window.NDCommunity) {
+      window.NDCommunity.configure({
+        client: supabaseClient,
+        getUser: () => authUser,
+        getEditor: () => ({ name: edName, objs: edObjs }),
+        loadHostedLevel: (level) => {
+          const validTypes = new Set(
+            ED_TOOLS.filter((tool) => tool.id !== "erase" && tool.id !== "pan")
+              .map((tool) => tool.id)
+          );
+          if (
+            !level ||
+            typeof level.name !== "string" ||
+            !Array.isArray(level.objs) ||
+            level.objs.length > 10000 ||
+            level.objs.some((object) =>
+              !object ||
+              !validTypes.has(object.type) ||
+              !Number.isSafeInteger(object.gx) ||
+              object.gx < 0 ||
+              object.gx > 50000 ||
+              !Number.isSafeInteger(object.gy) ||
+              object.gy < 0 ||
+              object.gy > 100
+            )
+          ) return false;
+          edObjs = level.objs.map(({ type, gx, gy }) => ({ type, gx, gy }));
+          edName = level.name.trim().slice(0, 40) || "Community Level";
+          edSlot = null;
+          edUndoStack = [];
+          cameraX = 0;
+          persistEditorStore();
+          openEditor();
+          return true;
+        },
+        applyProfile: (profile, catalog) => {
+          if (!profile || typeof profile !== "object") return;
+          if (typeof profile.username === "string") playerName = profile.username.slice(0, 18);
+          if (PLAYER_SKINS.some((skin) => skin.id === profile.skin)) playerSkin = profile.skin;
+          if (typeof profile.base_color === "string" && /^#[0-9a-f]{6}$/i.test(profile.base_color)) {
+            playerColor = profile.base_color.toUpperCase();
+          }
+          playerGradientItem = typeof profile.gradient_item === "string" ? profile.gradient_item : null;
+          playerEffectItem = typeof profile.effect_item === "string" ? profile.effect_item : null;
+          const gradient = (catalog || []).find(
+            (item) => item.item_id === playerGradientItem && item.item_type === "gradient"
+          );
+          const effect = (catalog || []).find(
+            (item) => item.item_id === playerEffectItem && item.item_type === "effect"
+          );
+          playerGradientData =
+            gradient && gradient.item_data &&
+            /^#[0-9a-f]{6}$/i.test(gradient.item_data.from || "") &&
+            /^#[0-9a-f]{6}$/i.test(gradient.item_data.to || "")
+              ? gradient.item_data
+              : null;
+          playerEffectData =
+            effect && effect.item_data &&
+            /^#[0-9a-f]{6}$/i.test(effect.item_data.color || "")
+              ? effect.item_data
+              : null;
+          savePlayerProfile();
+        },
+        openSignIn: () => {
+          if (!authUser) {
+            window.NDCommunity.close();
+            menuScreen = "account";
+            menuSel = 1;
+          }
+        },
+      });
+    }
     supabaseClient.auth.onAuthStateChange((_event, session) => {
       setTimeout(() => handleAuthSession(session), 0);
     });
+    const sharedPlayerId = new URLSearchParams(window.location.search).get("player");
+    if (
+      window.NDCommunity &&
+      sharedPlayerId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sharedPlayerId)
+    ) {
+      window.NDCommunity.open("profile", sharedPlayerId);
+    }
   } catch (error) {
     showAccountMessage(`Supabase setup failed: ${error.message}`);
   }
@@ -810,6 +1016,20 @@ function playerSize() {
   return PS * (P.sizeScale || 1);
 }
 
+function playerFillStyle(ctx, x1, y1, x2, y2) {
+  if (
+    playerGradientData &&
+    /^#[0-9a-f]{6}$/i.test(playerGradientData.from || "") &&
+    /^#[0-9a-f]{6}$/i.test(playerGradientData.to || "")
+  ) {
+    const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
+    gradient.addColorStop(0, playerGradientData.from);
+    gradient.addColorStop(1, playerGradientData.to);
+    return gradient;
+  }
+  return playerColor;
+}
+
 function setPlayerSize(scale) {
   const oldSize = playerSize();
   P.sizeScale = scale;
@@ -933,6 +1153,8 @@ function resetPlayer(fromCp) {
   recentPlayerStates = [];
   deathCheckpointCandidate = null;
   coyoteFrames = 0;
+  momentumControl = null;
+  momentumControlTouch = null;
 }
 
 function playerCheckpointSnapshot(x, y, isShip, speed, grounded) {
@@ -996,6 +1218,10 @@ window.addEventListener("keydown", (e) => {
   const authModal = document.getElementById("auth-modal");
   if (authModal && !authModal.hidden) {
     if (e.code === "Escape") closeAuthDialog();
+    return;
+  }
+  if (window.NDCommunity && window.NDCommunity.isOpen()) {
+    if (e.code === "Escape") window.NDCommunity.close();
     return;
   }
   const c = e.code;
@@ -1083,7 +1309,7 @@ window.addEventListener("keydown", (e) => {
 
   if (gameState === "menu") {
     const max = menuScreen === "main"
-      ? 5
+      ? 6
       : menuScreen === "community"
         ? 0
         : menuScreen === "levels"
@@ -1208,21 +1434,42 @@ function tapHandler(x, y, touchId) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
+  const point = worldPoint(e.clientX, e.clientY);
   if (gameState === "editor") {
-    editorDown(e);
+    editorDown({ clientX: point.x, clientY: point.y, button: e.button });
     return;
   }
-  tapHandler(e.clientX, e.clientY);
+  tapHandler(point.x, point.y);
 });
 canvas.addEventListener("mousemove", (e) => {
-  editorMouse.x = e.clientX;
-  editorMouse.y = e.clientY;
+  const point = worldPoint(e.clientX, e.clientY);
+  editorMouse.x = point.x;
+  editorMouse.y = point.y;
+  if (gameState === "menu") {
+    menuPointer = point;
+    canvas.style.cursor = menuBtns.some(
+      (button) =>
+        point.x >= button.x &&
+        point.x <= button.x + button.w &&
+        point.y >= button.y &&
+        point.y <= button.y + button.h
+    )
+      ? "pointer"
+      : "default";
+  } else {
+    menuPointer = null;
+    canvas.style.cursor = "default";
+  }
   if (gameState === "editor" && edPanDrag) {
-    cameraX = Math.max(0, cameraX - (e.clientX - edPanDrag.x));
-    edPanDrag.x = e.clientX;
+    cameraX = Math.max(0, cameraX - (point.x - edPanDrag.x));
+    edPanDrag.x = point.x;
     return;
   }
-  if (gameState === "editor" && edPainting) editorApply(e.clientX, e.clientY, edPaintErase);
+  if (gameState === "editor" && edPainting) editorApply(point.x, point.y, edPaintErase);
+});
+canvas.addEventListener("mouseleave", () => {
+  menuPointer = null;
+  canvas.style.cursor = "default";
 });
 canvas.addEventListener(
   "touchmove",
@@ -1230,8 +1477,9 @@ canvas.addEventListener(
     const t = e.touches[0];
     if (gameState === "menu" && menuScreen === "levels" && touchMenuStart) {
       e.preventDefault();
-      const dy = touchMenuStart.startY - t.clientY;
-      if (Math.abs(dy) > 10) touchMenuStart.moved = true;
+      const point = worldPoint(t.clientX, t.clientY);
+      const dy = touchMenuStart.startY - point.y;
+      if (Math.abs(dy) > 10 / screenScale) touchMenuStart.moved = true;
       if (touchMenuStart.moved) {
         const layout = levelMenuLayout();
         levelMenuScroll = Math.max(
@@ -1241,31 +1489,35 @@ canvas.addEventListener(
             touchMenuStart.scroll + Math.round(dy / layout.step)
           )
         );
-        touchMenuStart.x = t.clientX;
-        touchMenuStart.y = t.clientY;
+        touchMenuStart.x = point.x;
+        touchMenuStart.y = point.y;
       }
       return;
     }
     if (gameState === "editor" && e.touches.length >= 2) {
       e.preventDefault();
       edPanDrag = null;
-      const centerX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const centerX = worldPoint(
+        (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        0
+      ).x;
       if (editorTouchPan) cameraX = Math.max(0, cameraX - (centerX - editorTouchPan.x));
       editorTouchPan = { x: centerX };
       return;
     }
     if (gameState !== "editor") return;
+    const point = worldPoint(t.clientX, t.clientY);
     if (edPanDrag) {
       e.preventDefault();
-      cameraX = Math.max(0, cameraX - (t.clientX - edPanDrag.x));
-      edPanDrag.x = t.clientX;
+      cameraX = Math.max(0, cameraX - (point.x - edPanDrag.x));
+      edPanDrag.x = point.x;
       return;
     }
     if (!edPainting) return;
     e.preventDefault();
-    editorMouse.x = t.clientX;
-    editorMouse.y = t.clientY;
-    editorApply(t.clientX, t.clientY, edPaintErase);
+    editorMouse.x = point.x;
+    editorMouse.y = point.y;
+    editorApply(point.x, point.y, edPaintErase);
   },
   { passive: false }
 );
@@ -1287,38 +1539,39 @@ canvas.addEventListener("wheel", (e) => {
   }
   if (gameState !== "editor") return;
   e.preventDefault();
-  cameraX = Math.max(0, cameraX + (e.deltaX || e.deltaY));
+  cameraX = Math.max(0, cameraX + (e.deltaX || e.deltaY) / screenScale);
 }, { passive: false });
 canvas.addEventListener(
   "touchstart",
   (e) => {
     e.preventDefault();
     const t = e.touches[0];
-    editorMouse.x = t.clientX;
-    editorMouse.y = t.clientY;
+    const point = worldPoint(t.clientX, t.clientY);
+    editorMouse.x = point.x;
+    editorMouse.y = point.y;
     if (gameState === "editor") {
       if (e.touches.length >= 2) {
         edPainting = false;
         edPanDrag = null;
         editorTouchPan = {
-          x: (e.touches[0].clientX + e.touches[1].clientX) / 2,
+          x: worldPoint((e.touches[0].clientX + e.touches[1].clientX) / 2, 0).x,
         };
         return;
       }
-      editorDown({ clientX: t.clientX, clientY: t.clientY, button: 0 });
+      editorDown({ clientX: point.x, clientY: point.y, button: 0 });
       return;
     }
     if (gameState === "menu" && menuScreen === "levels") {
       touchMenuStart = {
-        x: t.clientX,
-        y: t.clientY,
-        startY: t.clientY,
+        x: point.x,
+        y: point.y,
+        startY: point.y,
         scroll: levelMenuScroll,
         moved: false,
       };
       return;
     }
-    tapHandler(t.clientX, t.clientY, t.identifier);
+    tapHandler(point.x, point.y, t.identifier);
   },
   { passive: false }
 );
@@ -1733,8 +1986,9 @@ function makeCursor() {
 
 function makeLevels() {
   const built = [buildLevel1(), buildLevel2(), buildLevel3(), buildLevel4()];
-  if (window.DEMONIC_SAW_LEVEL && window.DEMONIC_SAW_LEVEL.objs) {
-    const dl = compileEditor(window.DEMONIC_SAW_LEVEL.objs, window.DEMONIC_SAW_LEVEL.name);
+  const demonicSawLevel = window.DEMONIC_SAW_LEVEL || window.NDCL_LEVEL;
+  if (demonicSawLevel && Array.isArray(demonicSawLevel.objs)) {
+    const dl = compileEditor(demonicSawLevel.objs, demonicSawLevel.name);
     dl.hue = 335;
     delete dl.custom;
     built.push(dl);
@@ -2312,6 +2566,44 @@ function getGhostPosition(ghost) {
 }
 
 // -------------------- Start / Restart --------------------
+function beginRankedReplay() {
+  const replayFormat = window.NDReplayFormat;
+  rankedReplayRecorder = null;
+  lastRankedReplay = null;
+  if (
+    !replayFormat ||
+    practiceMode ||
+    editorTesting ||
+    !Number.isInteger(currentLevelIdx) ||
+    currentLevelIdx < 0 ||
+    currentLevelIdx >= levels.length
+  ) return;
+  rankedReplayRecorder = replayFormat.createRecorder(inputHeld);
+}
+
+function recordRankedReplayFrame() {
+  if (!rankedReplayRecorder) return;
+  const replayFormat = window.NDReplayFormat;
+  let mask = inputHeld ? replayFormat.JUMP : 0;
+  if (momentumControl === "accelerate" || heldKeys.ArrowRight || heldKeys.KeyD) {
+    mask |= replayFormat.ACCELERATE;
+  }
+  if (momentumControl === "brake" || heldKeys.ArrowLeft || heldKeys.KeyA) {
+    mask |= replayFormat.BRAKE;
+  }
+  if (!replayFormat.recordFrame(rankedReplayRecorder, mask)) {
+    rankedReplayRecorder = null;
+  }
+}
+
+function finishRankedReplay() {
+  lastRankedReplay = rankedReplayRecorder
+    ? window.NDReplayFormat.finish(rankedReplayRecorder)
+    : null;
+  rankedReplayRecorder = null;
+  return lastRankedReplay;
+}
+
 function startLevel(idx) {
   initAudio();
   editorTesting = false;
@@ -2324,6 +2616,7 @@ function startLevel(idx) {
   levelTimer = now();
   levelFinishTime = 0;
   resetPlayer(false);
+  beginRankedReplay();
   beginGhostRun();
   gameState = "playing";
   startMusic();
@@ -2344,6 +2637,7 @@ function restart() {
     beginGhostRun();
     startMusic();
   }
+  beginRankedReplay();
   gameState = "playing";
   showAttemptFlash();
 }
@@ -2355,6 +2649,7 @@ function showAttemptFlash() {
 
 function kill() {
   if (P.dead) return;
+  const rankedReplay = finishRankedReplay();
   deathCheckpointCandidate = null;
   if (practiceMode && !editorTesting && recentPlayerStates.length) {
     const candidateIndex = Math.max(0, recentPlayerStates.length - 18);
@@ -2372,8 +2667,9 @@ function kill() {
   if (!bestProg[currentLevelIdx] || prog > bestProg[currentLevelIdx]) {
     bestProg[currentLevelIdx] = prog;
     save();
-    submitLeaderboardScore(currentLevelIdx, prog, totalCoins(currentLevelIdx));
-    submitAggregateScore();
+  }
+  if (prog > 0 && !practiceMode && !editorTesting) {
+    submitLeaderboardScore(currentLevelIdx, rankedReplay);
   }
   setTimeout(() => {
     if (gameState === "playing" && P.dead) gameState = "dead";
@@ -2381,13 +2677,13 @@ function kill() {
 }
 
 function win() {
+  const rankedReplay = finishRankedReplay();
   finishGhostRun(true);
   P.done = true;
   gameState = "complete";
   bestProg[currentLevelIdx] = 100;
   save();
-  submitLeaderboardScore(currentLevelIdx, 100, totalCoins(currentLevelIdx));
-  submitAggregateScore();
+  submitLeaderboardScore(currentLevelIdx, rankedReplay);
   sfxWin();
   const emitSize = playerSize();
   emitP(P.x + emitSize / 2, P.y + emitSize / 2, "#00ff88", 45, 14);
@@ -2401,7 +2697,8 @@ function win() {
 function update() {
   if (gameState !== "playing" || P.dead || P.done) return;
   if (!levelData) return;
-  const pSize = playerSize();
+  recordRankedReplayFrame();
+  let pSize = playerSize();
   const timeScale = advancePortalEffects();
 
   recentPlayerStates.push(
@@ -2629,6 +2926,7 @@ function update() {
       case "slowTimeP":
       case "momentumP":
         activatePowerPortal(o, pSize);
+        pSize = playerSize();
         break;
       case "speedP":
         if (rr(P.x, P.y, pSize, pSize, o.x - 20, CEIL_Y, 40, groundY - CEIL_Y)) {
@@ -3266,8 +3564,8 @@ function drawPlayer() {
       ctx.translate(tx, ty);
       ctx.rotate(t.rot || 0);
       ctx.globalAlpha = t.life * 0.32;
-      ctx.fillStyle = playerColor;
       const sz = size * (0.35 + t.life * 0.45);
+      ctx.fillStyle = playerFillStyle(ctx, -sz / 2, -sz / 2, sz / 2, sz / 2);
       if (t.ship) {
         ctx.beginPath();
         ctx.moveTo(sz / 2, 0);
@@ -3300,14 +3598,42 @@ function drawPlayer() {
   ctx.rotate(P.rot);
   ctx.scale(P.sizeScale, P.sizeScale);
 
+  if (playerEffectData && (playerEffectData.style === "pulse" || playerEffectData.style === "spark")) {
+    const effectColor = playerEffectData.color;
+    const phase = now() * 0.004;
+    ctx.save();
+    ctx.globalAlpha = 0.5 + Math.sin(phase) * 0.2;
+    ctx.strokeStyle = effectColor;
+    ctx.shadowColor = effectColor;
+    ctx.shadowBlur = 18;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, PS * (0.72 + Math.sin(phase) * 0.08), 0, Math.PI * 2);
+    ctx.stroke();
+    if (playerEffectData.style === "spark") {
+      ctx.fillStyle = effectColor;
+      for (let i = 0; i < 4; i++) {
+        const angle = phase + i * Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(angle) * PS * 0.8, Math.sin(angle) * PS * 0.8, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   if (P.isShip) {
     ctx.save();
-    ctx.shadowColor = playerColor;
+    ctx.shadowColor = playerEffectData ? playerEffectData.color : playerColor;
     ctx.shadowBlur = 18;
-    const sg = ctx.createLinearGradient(-PS / 2, 0, PS / 2, 0);
-    sg.addColorStop(0, colorAlpha(playerColor, 0.68));
-    sg.addColorStop(1, playerColor);
-    ctx.fillStyle = sg;
+    let shipFill;
+    if (playerGradientData) shipFill = playerFillStyle(ctx, -PS / 2, 0, PS / 2, 0);
+    else {
+      shipFill = ctx.createLinearGradient(-PS / 2, 0, PS / 2, 0);
+      shipFill.addColorStop(0, colorAlpha(playerColor, 0.68));
+      shipFill.addColorStop(1, playerColor);
+    }
+    ctx.fillStyle = shipFill;
     ctx.beginPath();
     ctx.moveTo(PS / 2, 0);
     ctx.lineTo(-PS / 2, -PS / 3);
@@ -3325,9 +3651,9 @@ function drawPlayer() {
     ctx.restore();
   } else {
     ctx.save();
-    ctx.shadowColor = playerColor;
+    ctx.shadowColor = playerEffectData ? playerEffectData.color : playerColor;
     ctx.shadowBlur = 16;
-    ctx.fillStyle = playerColor;
+    ctx.fillStyle = playerFillStyle(ctx, -PS / 2, -PS / 2, PS / 2, PS / 2);
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 2.5;
     if (playerSkin === "circle") {
@@ -3721,6 +4047,16 @@ function drawWin() {
 
 // -------------------- Menu --------------------
 let menuBtns = [];
+let menuPointer = null;
+
+function isMenuPointerOver(x, y, w, h) {
+  return gameState === "menu" &&
+    menuPointer !== null &&
+    menuPointer.x >= x &&
+    menuPointer.x <= x + w &&
+    menuPointer.y >= y &&
+    menuPointer.y <= y + h;
+}
 
 function rRect(x, y, w, h, r) {
   ctx.beginPath();
@@ -3782,58 +4118,50 @@ function menuEnter(i, stagger = 55, dur = 260) {
   return 1 - Math.pow(1 - t, 3);
 }
 
-async function submitScoreEntry(key, percent, coins) {
-  if (!supabaseClient || !authUser) return;
+async function submitScoreEntry(levelIndex, replay) {
+  if (!supabaseClient || !authUser || practiceMode || editorTesting) return;
+  const key = String(levelIndex);
   const t = Date.now();
   if (t - (lbSubmitAt[key] || 0) < 15000) return;
   lbSubmitAt[key] = t;
-  const payload = {
-    best_percent: Math.max(0, Math.round(percent)),
-    coins: Math.max(0, Math.round(coins) || 0),
-    display_name: (playerName || "Player").slice(0, 18),
-  };
-  try {
-    // Preferred path: server-side validation via RPC (active once schema.sql is applied).
-    const { error } = await supabaseClient.rpc("submit_score", {
-      p_level_key: key,
-      p_best_percent: payload.best_percent,
-      p_coins: payload.coins,
-      p_display_name: payload.display_name,
-    });
-    if (!error) return;
-  } catch (e) {
-    // RPC unavailable (e.g. function not created yet) — fall back below.
+  if (!window.NDReplayFormat || !window.NDReplayFormat.isValid(replay)) {
+    showAccountMessage("This run could not be verified; score not submitted");
+    return;
   }
   try {
-    await supabaseClient.from("leaderboard").upsert(
-      {
-        user_id: authUser.id,
-        level_key: key,
-        ...payload,
-        updated_at: new Date().toISOString(),
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error || !data.session || !data.session.access_token) {
+      showAccountMessage("Sign in again to submit your score");
+      return;
+    }
+    const response = await fetch("/api/verify-score", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${data.session.access_token}`,
       },
-      { onConflict: "user_id,level_key" }
-    );
-  } catch (e) {
-    // Leaderboard submission is best-effort; never block gameplay on it.
+      body: JSON.stringify({
+        levelIndex,
+        replay,
+        displayName: (playerName || "Player").slice(0, 18),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      console.warn("[leaderboard] Server rejected replay:", result.error);
+      showAccountMessage(result.error || "Score could not be verified by the server");
+      return;
+    }
+    showAccountMessage("Replay verified and score submitted");
+  } catch (error) {
+    console.warn("[leaderboard] Score submission failed:", error);
+    showAccountMessage("Score verification service could not be reached");
   }
 }
 
-function submitLeaderboardScore(levelIdx, percent, coins) {
+function submitLeaderboardScore(levelIdx, replay) {
   if (typeof levelIdx !== "number" || levelIdx < 0 || levelIdx >= levels.length) return;
-  const pct = Math.min(100, Math.max(0, percent));
-  submitScoreEntry(String(levelIdx), pct, coins);
-}
-
-function submitAggregateScore() {
-  let total = 0;
-  let coins = 0;
-  for (let i = 0; i < levels.length; i++) {
-    total += bestProg[i] || 0;
-    coins += totalCoins(i);
-  }
-  if (total <= 0) return;
-  submitScoreEntry("all", total, coins);
+  submitScoreEntry(levelIdx, replay);
 }
 
 function lbKeyFor(idx) {
@@ -3853,8 +4181,10 @@ async function loadLeaderboard(idx) {
     const key = lbKeyFor(idx);
     const { data, error } = await supabaseClient
       .from("leaderboard")
-      .select("user_id,display_name,best_percent,coins,updated_at")
+      .select("user_id,display_name,best_percent,coins,updated_at,verified")
       .eq("level_key", key)
+      .eq("verified", true)
+      .order("verified", { ascending: false })
       .order("best_percent", { ascending: false })
       .order("coins", { ascending: false })
       .order("updated_at", { ascending: true })
@@ -3871,9 +4201,10 @@ async function loadLeaderboard(idx) {
     if (authUser) {
       const { data: mine } = await supabaseClient
         .from("leaderboard")
-        .select("best_percent,coins")
+        .select("best_percent,coins,verified")
         .eq("user_id", authUser.id)
         .eq("level_key", key)
+        .eq("verified", true)
         .maybeSingle();
       if (lbLevelIdx !== idx) return;
       if (mine) {
@@ -3881,11 +4212,17 @@ async function loadLeaderboard(idx) {
           .from("leaderboard")
           .select("*", { count: "exact", head: true })
           .eq("level_key", key)
+          .eq("verified", true)
           .or(
             `best_percent.gt.${mine.best_percent},and(best_percent.eq.${mine.best_percent},coins.gt.${mine.coins})`
           );
         if (lbLevelIdx !== idx) return;
-        lbOwn = { rank: (count || 0) + 1, best_percent: mine.best_percent, coins: mine.coins };
+        lbOwn = {
+          rank: (count || 0) + 1,
+          best_percent: mine.best_percent,
+          coins: mine.coins,
+          verified: mine.verified,
+        };
       }
     }
   } catch (e) {
@@ -3973,10 +4310,11 @@ function drawMenu() {
     const gearSize = Math.min(40, Math.max(34, H * 0.06));
     const gx = 14;
     const gy = 12;
+    const gearHover = isMenuPointerOver(gx - 4, gy - 4, gearSize + 8, gearSize + 8);
     ctx.save();
     ctx.shadowColor = "#aa88ff";
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = "rgba(170,136,255,0.85)";
+    ctx.shadowBlur = gearHover ? 20 : 12;
+    ctx.fillStyle = gearHover ? "#fff" : "rgba(170,136,255,0.85)";
     ctx.font = `bold ${gearSize}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
@@ -3989,7 +4327,7 @@ function drawMenu() {
   ctx.globalAlpha = menuEnter(0, 0, 300);
 
   if (menuScreen === "main") {
-    const compact = H < 420 || landscapePhone();
+    const compact = viewportHeight < 420 || landscapePhone();
     // Title with double glow
     ctx.save();
     ctx.shadowColor = "#00ff88";
@@ -4041,9 +4379,12 @@ function drawMenu() {
       },
       { label: "\u263E  Community", col: "#5865F2" },
       { label: "Account", col: "#ffd43b" },
+      { label: "Players / Shop", col: "#44ddff" },
     ];
     const bh = compact
-      ? Math.min(coarsePointer ? 44 : 38, Math.max(coarsePointer ? 38 : 30, H * 0.09))
+      ? items.length > 6
+        ? Math.min(coarsePointer ? 34 : 32, Math.max(coarsePointer ? 28 : 26, H * 0.075))
+        : Math.min(coarsePointer ? 44 : 38, Math.max(coarsePointer ? 38 : 30, H * 0.09))
       : Math.min(54, Math.max(40, (H * 0.46) / items.length));
     const gap = bh + (compact ? 4 : 8);
     const top = compact
@@ -4061,7 +4402,7 @@ function drawMenu() {
     items.forEach((it, i) => {
       const enter = menuEnter(i);
       const by = top + i * gap + (1 - enter) * 18;
-      const hov = menuSel === i;
+      const hov = menuSel === i || isMenuPointerOver(bx, by, bw, bh);
       ctx.save();
       ctx.globalAlpha = enter;
       if (hov) {
@@ -4119,7 +4460,7 @@ function drawMenu() {
     ctx.shadowColor = "#fff";
     ctx.shadowBlur = 15;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || H < 400 ? H * 0.09 : 42)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || viewportHeight < 400 ? H * 0.09 : 42)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.letterSpacing = "6px";
     ctx.fillText("Select Level", W / 2, H * 0.11);
@@ -4138,9 +4479,13 @@ function drawMenu() {
       const enter = menuEnter(i - levelMenuScroll, 40, 220);
       const by = layout.top + (i - levelMenuScroll) * layout.step + (1 - enter) * 16;
       const bh = layout.rowHeight;
-      const hov = menuSel === i;
+      const hov = menuSel === i || isMenuPointerOver(bx, by, bw, bh);
       const best = bestProg[progressKey] || 0;
-      const col = best >= 100 ? "#00ff88" : isCustom ? "#44ddff" : `hsl(${lv.hue}, 70%, 50%)`;
+      const col = best >= 100
+          ? "#00ff88"
+          : isCustom
+            ? "#44ddff"
+            : `hsl(${lv.hue}, 70%, 50%)`;
       ctx.save();
       ctx.globalAlpha = enter;
       if (hov) {
@@ -4173,11 +4518,7 @@ function drawMenu() {
       const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard", "Expert", "Insane"][i] || "Hard";
       ctx.font = `${Math.min(14, W * 0.018)}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.45)";
-      ctx.fillText(
-        `${detail}  \u00B7  Best ${best}%${best >= 100 ? " \u2605" : ""}  \u00B7  ${totalCoins(progressKey)}/3 \u25C6`,
-        W / 2,
-        by + 46
-      );
+      ctx.fillText(`${detail}  \u00B7  Best ${best}%${best >= 100 ? " \u2605" : ""}  \u00B7  ${totalCoins(progressKey)}/3 \u25C6`, W / 2, by + 46);
 
       const pbW = bw * 0.6, pbH = 3, pbX = W / 2 - pbW / 2, pbY = by + 55;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.15)" : "rgba(255,255,255,0.06)";
@@ -4209,8 +4550,8 @@ function drawMenu() {
     const lbX = rowX;
     const backBx = rowX + lbBw + btnGap;
     const bottomBtns = [
-      { x: lbX, w: lbBw, act: 97, label: "\u{1F3C6}  Leaderboard", col: "#ffd43b", hov: menuSel === layout.totalCount },
-      { x: backBx, w: backBw, act: 99, label: "\u2190  Back", col: "#ff4444", hov: menuSel === layout.totalCount + 1 },
+      { x: lbX, w: lbBw, act: 97, label: "\u{1F3C6}  Leaderboard", col: "#ffd43b", hov: menuSel === layout.totalCount || isMenuPointerOver(lbX, backY, lbBw, bhBack) },
+      { x: backBx, w: backBw, act: 99, label: "\u2190  Back", col: "#ff4444", hov: menuSel === layout.totalCount + 1 || isMenuPointerOver(backBx, backY, backBw, bhBack) },
     ];
     for (const b of bottomBtns) {
       ctx.save();
@@ -4244,7 +4585,7 @@ function drawMenu() {
     ctx.shadowColor = "#5865F2";
     ctx.shadowBlur = 18;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || H < 400 ? H * 0.08 : 42)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || viewportHeight < 400 ? H * 0.08 : 42)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.letterSpacing = "6px";
     ctx.fillText("Community", W / 2, H * 0.08);
@@ -4258,7 +4599,7 @@ function drawMenu() {
     const backBx = W / 2 - backBw / 2;
     const backY = H - 70;
     const bhBack = 42;
-    const hov = menuSel === 0;
+    const hov = menuSel === 0 || isMenuPointerOver(backBx, backY, backBw, bhBack);
     ctx.save();
     if (hov) {
       ctx.shadowColor = "#ff4444";
@@ -4302,7 +4643,7 @@ function syncDiscordWidget() {
 }
 
 function drawSettingsMenu() {
-  const compact = H < 400 || landscapePhone();
+  const compact = viewportHeight < 400 || landscapePhone();
   const rowHeight = compact ? (coarsePointer ? 40 : 34) : 48;
   const actionHeight = compact
     ? Math.min(coarsePointer ? 40 : 34, Math.max(26, H * 0.085))
@@ -4358,7 +4699,7 @@ function drawSettingsMenu() {
 
   ctx.save();
   ctx.translate(W / 2, previewY);
-  ctx.fillStyle = playerColor;
+  ctx.fillStyle = playerFillStyle(ctx, -previewR, -previewR, previewR, previewR);
   ctx.strokeStyle = "#fff";
   ctx.lineWidth = 2;
   ctx.shadowColor = playerColor;
@@ -4392,7 +4733,7 @@ function drawSettingsMenu() {
     },
   ];
   buttons.forEach((button) => {
-    const hov = menuSel === button.id;
+    const hov = menuSel === button.id || isMenuPointerOver(bx, button.y, bw, rowHeight);
     ctx.fillStyle = hov ? "rgba(170,136,255,0.22)" : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = hov ? "#aa88ff" : "rgba(255,255,255,0.22)";
     ctx.lineWidth = hov ? 2 : 1;
@@ -4417,7 +4758,7 @@ function drawSettingsMenu() {
   PLAYER_COLORS.forEach((color, i) => {
     const x = startX + i * (swatchSize + gap);
     const selected = playerColor === color.value;
-    const hov = menuSel === i + 2;
+    const hov = menuSel === i + 2 || isMenuPointerOver(x, swatchY, swatchSize, swatchSize);
     ctx.fillStyle = color.value;
     ctx.strokeStyle = selected || hov ? "#fff" : "rgba(255,255,255,0.35)";
     ctx.lineWidth = selected || hov ? 3 : 1;
@@ -4439,7 +4780,9 @@ function drawSettingsMenu() {
   ];
   controls.forEach((control, index) => {
     const x = bx + index * (controlWidth + controlGap);
-    const selected = menuSel === control.id;
+    const selected =
+      menuSel === control.id ||
+      isMenuPointerOver(x, controlY, controlWidth, actionHeight);
     ctx.fillStyle = selected ? colorAlpha(control.color, 0.24) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = control.color;
     ctx.lineWidth = selected ? 2 : 1;
@@ -4447,7 +4790,7 @@ function drawSettingsMenu() {
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${compact || W < 420 ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${compact || viewportWidth < 420 ? 10 : 12}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.fillText(
       control.label,
@@ -4472,7 +4815,7 @@ function drawSettingsMenu() {
   const slotW = Math.floor((bw - slotGap * (actionRow.length - 1)) / actionRow.length);
   actionRow.forEach((b, i) => {
     const x = bx + i * (slotW + slotGap);
-    const hov = menuSel === b.act;
+    const hov = menuSel === b.act || isMenuPointerOver(x, actionY, slotW, actionHeight);
     ctx.fillStyle = hov ? colorAlpha(b.col, 0.24) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = b.col;
     ctx.lineWidth = hov ? 2 : 1;
@@ -4497,7 +4840,7 @@ function drawSettingsMenu() {
   let lx = bx;
   linkRow.forEach((b, i) => {
     const lw = i === 0 ? backW : linkW;
-    const hov = menuSel === b.act;
+    const hov = menuSel === b.act || isMenuPointerOver(lx, backY, lw, actionHeight);
     ctx.fillStyle = hov ? colorAlpha(b.col, 0.24) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = b.col;
     ctx.lineWidth = hov ? 2 : 1;
@@ -4514,7 +4857,7 @@ function drawSettingsMenu() {
 
   if (settingsMessageT > 0) {
     settingsMessageT--;
-    if (H >= 560) {
+    if (viewportHeight >= 560) {
       ctx.fillStyle = settingsMessage.includes("couldn't") ? "#ff8c8c" : "#78ffb4";
       ctx.font = '13px "Segoe UI", system-ui, sans-serif';
       ctx.fillText(settingsMessage, W / 2, H * 0.87);
@@ -4524,7 +4867,7 @@ function drawSettingsMenu() {
 }
 
 function drawAccountMenu() {
-  const compact = H < 400 || landscapePhone();
+  const compact = viewportHeight < 400 || landscapePhone();
   const rowHeight = Math.min(compact ? 40 : 44, Math.max(26, H * 0.1));
   const gap = rowHeight + (compact ? 3 : 8);
   const bw = Math.min(420, W * 0.78);
@@ -4568,7 +4911,7 @@ function drawAccountMenu() {
 
   actions.forEach((action, index) => {
     const y = top + index * gap;
-    const selected = menuSel === index;
+    const selected = menuSel === index || isMenuPointerOver(bx, y, bw, rowHeight);
     ctx.fillStyle = selected ? colorAlpha(action.color, 0.24) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = action.color;
     ctx.lineWidth = selected ? 2 : 1;
@@ -4583,7 +4926,7 @@ function drawAccountMenu() {
 }
 
 function drawLeaderboardMenu() {
-  const compact = H < 400 || landscapePhone();
+  const compact = viewportHeight < 400 || landscapePhone();
   const n = levels.length + 1; // level tabs + "All Levels"
 
   ctx.save();
@@ -4599,7 +4942,12 @@ function drawLeaderboardMenu() {
   ctx.fillStyle = "rgba(255,255,255,0.55)";
   ctx.font = `${compact ? 11 : 13}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText("Top players per level  ·  sign in to submit scores", W / 2, compact ? H * 0.105 : H * 0.145, W * 0.9);
+  ctx.fillText(
+    "Verified normal runs only · Practice and editor runs do not count",
+    W / 2,
+    compact ? H * 0.105 : H * 0.145,
+    W * 0.9
+  );
 
   // Level tabs
   const tabH = compact ? 30 : 38;
@@ -4611,7 +4959,7 @@ function drawLeaderboardMenu() {
   for (let i = 0; i < n; i++) {
     const x = tabX0 + i * (tabW + tabGap);
     const sel = lbLevelIdx === i;
-    const hov = menuSel === i;
+    const hov = menuSel === i || isMenuPointerOver(x, tabY, tabW, tabH);
     ctx.fillStyle = sel ? colorAlpha("#ffd43b", 0.22) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = sel || hov ? "#ffd43b" : "rgba(255,255,255,0.2)";
     ctx.lineWidth = sel || hov ? 2 : 1;
@@ -4685,7 +5033,13 @@ function drawLeaderboardMenu() {
       ctx.fillText(String(i + 1), bx + 10, y + rowH * 0.68);
       ctx.fillStyle = own ? "#44ddff" : "rgba(255,255,255,0.92)";
       ctx.textAlign = "center";
-      ctx.fillText((r.display_name || "Player") + (own ? "  (you)" : ""), W / 2 - bw * 0.18, y + rowH * 0.68, bw * 0.5);
+      ctx.fillText(
+        (r.display_name || "Player") +
+          (own ? "  (you)" : ""),
+        W / 2 - bw * 0.18,
+        y + rowH * 0.68,
+        bw * 0.5
+      );
       ctx.textAlign = "right";
       ctx.fillStyle = "#00ff88";
       ctx.fillText(r.best_percent + "%", bx + bw * 0.78, y + rowH * 0.68);
@@ -4706,7 +5060,7 @@ function drawLeaderboardMenu() {
     ctx.fillStyle = "#44ddff";
     ctx.font = `bold ${compact ? 11 : 13}px "Segoe UI", system-ui, sans-serif`;
     ctx.fillText(
-      `Your rank: #${lbOwn.rank}  ·  ${lbOwn.best_percent}%  ·  ◆${lbOwn.coins}`,
+      `Your verified rank: #${lbOwn.rank}  ·  ${lbOwn.best_percent}%  ·  ◆${lbOwn.coins}`,
       W / 2,
       backY - (compact ? 24 : 30),
       W * 0.9
@@ -4718,7 +5072,7 @@ function drawLeaderboardMenu() {
   const backBx = W / 2 - backBw / 2;
   const bhBack = compact ? 38 : 44;
   const by = backY + (compact ? 8 : 10);
-  const hov = menuSel === n;
+  const hov = menuSel === n || isMenuPointerOver(backBx, by, backBw, bhBack);
   ctx.save();
   if (hov) {
     ctx.shadowColor = "#ff4444";
@@ -4761,6 +5115,8 @@ function menuAction() {
     } else if (menuSel === 5) {
       menuScreen = "account";
       menuSel = 0;
+    } else if (menuSel === 6 && window.NDCommunity) {
+      window.NDCommunity.open("profile");
     }
   } else if (menuScreen === "settings") {
     if (menuSel === 0) changePlayerName();
@@ -4850,7 +5206,7 @@ function menuAction() {
 function menuClickAt(mx, my) {
   for (const b of menuBtns) {
     if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
-      if (menuScreen === "main" && b.act < 6) {
+      if (menuScreen === "main" && b.act < 7) {
         menuSel = b.act;
         menuAction();
       } else if (menuScreen === "settings" || menuScreen === "account") {
@@ -5456,7 +5812,7 @@ function editorToolGeom() {
     const w = Math.floor((W - pad * 2 - gap * (cols - 1)) / cols);
     return { cols, w, h: 30, rows: Math.ceil(n / cols), gap, pad };
   }
-  const touch = coarsePointer && H >= 520;
+  const touch = coarsePointer && viewportHeight >= 520;
   const gap = touch ? 6 : 4;
   const pad = touch ? 10 : 8;
   const w1 = Math.floor((W - pad * 2 - gap * (n - 1)) / n);
@@ -5523,12 +5879,12 @@ function editorHeaderButtons() {
     { id: "new", label: "New", col: "#ffcc44" },
     { id: "exit", label: "Exit", col: "#ff5566" },
   ];
-  const gap = coarsePointer ? 6 : W < 500 ? 3 : 6;
+  const gap = coarsePointer ? 6 : viewportWidth < 500 ? 3 : 6;
   const w = Math.min(
     landscapePhone() ? 76 : coarsePointer ? 88 : 64,
     Math.floor((W - 12 - gap * (labels.length - 1)) / labels.length)
   );
-  const h = landscapePhone() ? 26 : H < 500 ? 30 : coarsePointer ? 42 : 26;
+  const h = landscapePhone() ? 26 : viewportHeight < 500 ? 30 : coarsePointer ? 42 : 26;
   const y = 8;
   return labels.map((b, i) => ({
     ...b,

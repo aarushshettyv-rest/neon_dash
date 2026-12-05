@@ -9,6 +9,14 @@
   "scripts": {
     "test": "node test.js"
   },
-  "keywords": ["neon-dash", "ndcl", "level", "converter"],
-  "license": "MIT"
+  "keywords": [
+    "neon-dash",
+    "ndcl",
+    "level",
+    "converter"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "ndcl-to-js": "^0.0.0-stage"
+  }
 }
