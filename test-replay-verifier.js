@@ -33,18 +33,43 @@ function responseStub() {
   return {
     statusCode: 0,
     body: null,
+    headers: {},
+    ended: false,
     status(code) {
       this.statusCode = code;
       return this;
     },
+    setHeader(name, value) {
+      this.headers[name] = value;
+    },
     json(body) {
       this.body = body;
+      return this;
+    },
+    end() {
+      this.ended = true;
       return this;
     },
   };
 }
 
 async function checkApiGuards() {
+  const preflightResponse = responseStub();
+  await verifyScoreHandler({
+    method: "OPTIONS",
+    headers: { origin: "https://neon-dash-app.web.app" },
+  }, preflightResponse);
+  assert.equal(preflightResponse.statusCode, 204);
+  assert.equal(preflightResponse.ended, true);
+  assert.equal(preflightResponse.headers["Access-Control-Allow-Origin"], "https://neon-dash-app.web.app");
+
+  const blockedOriginResponse = responseStub();
+  await verifyScoreHandler({
+    method: "POST",
+    headers: { origin: "https://untrusted.example" },
+  }, blockedOriginResponse);
+  assert.equal(blockedOriginResponse.statusCode, 403);
+
   const methodResponse = responseStub();
   await verifyScoreHandler({ method: "GET" }, methodResponse);
   assert.equal(methodResponse.statusCode, 405);

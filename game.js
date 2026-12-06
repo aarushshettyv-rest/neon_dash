@@ -142,6 +142,13 @@ let supabaseClient = null;
 let authUser = null;
 let cloudSaveTimer = null;
 let accountMessage = "Supabase is not configured";
+
+function apiUrl(path) {
+  const config = window.GD_SUPABASE_CONFIG;
+  const base = config && typeof config.apiBaseUrl === "string" ? config.apiBaseUrl.trim() : "";
+  if (!base) return path;
+  return `${base.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
+}
 let authFormMode = "signin";
 let authCaptchaWidgetId = null;
 let authCaptchaToken = "";
@@ -779,7 +786,7 @@ async function initDiscordActivity() {
         prompt: "none",
         scope: ["identify", "rpc.activities.write"],
       });
-      const tokenRes = await fetch("/api/token", {
+      const tokenRes = await fetch(apiUrl("/api/token"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
@@ -4134,7 +4141,7 @@ async function submitScoreEntry(levelIndex, replay) {
       showAccountMessage("Sign in again to submit your score");
       return;
     }
-    const response = await fetch("/api/verify-score", {
+    const response = await fetch(apiUrl("/api/verify-score"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -1,8 +1,13 @@
 // Exchanges a Discord activity authorization code for an access token.
 // Runs as a Vercel serverless function — the client secret never reaches the browser.
 const DISCORD_CLIENT_ID = "1573705934876839967";
+const { applyCors } = require("./_lib/cors.js");
 
 module.exports = async function handler(req, res) {
+  if (!applyCors(req, res)) {
+    return res.status(403).json({ error: "origin not allowed" });
+  }
+  if (req.method === "OPTIONS") return;
   if (req.method !== "POST") {
     return res.status(405).json({ error: "method not allowed" });
   }

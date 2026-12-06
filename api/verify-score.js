@@ -1,6 +1,7 @@
 "use strict";
 
 const { verifyReplay } = require("./_lib/replay-simulator.js");
+const { applyCors } = require("./_lib/cors.js");
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const LEVEL_COUNT = 5;
@@ -10,6 +11,10 @@ function respond(res, status, body) {
 }
 
 module.exports = async function handler(req, res) {
+  if (!applyCors(req, res)) {
+    return respond(res, 403, { error: "origin not allowed" });
+  }
+  if (req.method === "OPTIONS") return;
   if (req.method !== "POST") {
     return respond(res, 405, { error: "method not allowed" });
   }

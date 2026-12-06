@@ -89,6 +89,17 @@ Normal built-in level attempts capture a versioned input replay; practice and ed
 
 When Supabase CAPTCHA protection is enabled, put the hCaptcha **site key** (not its secret key) in `captchaSiteKey` in `supabase-config.js`. Allow your local host in the hCaptcha site settings and use `http://localhost:8000/` rather than opening `index.html` directly.
 
+### Firebase Hosting
+
+The static game can also be hosted at `https://neon-dash-app.web.app`; score verification and Discord token exchange continue to use the Vercel API. Sign in to Firebase CLI and deploy Hosting with:
+
+```powershell
+npx firebase-tools login
+npx firebase-tools deploy --only hosting --project neon-dash-app
+```
+
+Add `https://neon-dash-app.web.app/**` to Supabase Authentication's allowed redirect URLs and allow `neon-dash-app.web.app` in the hCaptcha site settings. Vercel API CORS is restricted to the Firebase Hosting origin.
+
 ### Community backend setup
 
 Run the updated `supabase/schema.sql` in the Supabase SQL Editor before using the Player Hub or accepting scores. It creates private-by-default profiles, server-owned orb balances and item purchases, hashed promo-code redemption, online presence, public hosted-level RPCs, report-based level moderation, and a service-role-only score submission function. To grant yourself moderation access, find your user UUID under Supabase Authentication → Users and run `insert into public.community_moderators (user_id) values ('YOUR-AUTH-USER-UUID') on conflict do nothing;` in the SQL Editor. The moderation tab appears for users listed in that table; hiding/restoring a level resolves its pending reports while retaining report history. Orbs are obtained through promo codes; no real-money orb purchase option is shown in the shop. Generate high-entropy promo codes privately and insert only their SHA-256 hashes with the service role; plaintext codes are never queryable from the app or stored in the repository. Achievement badges are hidden unless marked verified; automatic score-based awards remain disabled because client-submitted scores do not prove an achievement.

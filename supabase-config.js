@@ -4,4 +4,5 @@ window.GD_SUPABASE_CONFIG = {
   url: "https://kgomwihtlksvezvanyud.supabase.co",
   anonKey: "sb_publishable_nRDNHWy3ww9voWXNrs9ODg_z0cYj-HS",
   captchaSiteKey: "9878dbca-aee2-4928-a294-86b07bcc5baa",
+  apiBaseUrl: "https://neondash-beta.vercel.app",
 };
