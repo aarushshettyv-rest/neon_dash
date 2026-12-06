@@ -138,6 +138,8 @@ const hook = `
   get levels() { return levels; },
   get gameState() { return gameState; },
   builtLevelNames() { return makeLevels().map((level) => level.name); },
+  setOAuthClient(client) { supabaseClient = client; },
+  signInWithGoogle() { return signInWithGoogle(); },
   startLevel(index) { startLevel(index); },
   setMenuPointer(point) { menuPointer = point; },
   pointerOver(x, y, w, h) { return isMenuPointerOver(x, y, w, h); },
@@ -172,6 +174,27 @@ if (!G.builtLevelNames().includes("Demonic-Saw")) {
   process.exitCode = 1;
 } else {
   console.log("ok Demonic-Saw is included in built-in levels");
+}
+
+const googleOAuthCalls = [];
+G.setOAuthClient({
+  auth: {
+    signInWithOAuth(options) {
+      googleOAuthCalls.push(options);
+      return Promise.resolve({ error: null });
+    },
+  },
+});
+G.signInWithGoogle();
+if (
+  googleOAuthCalls.length !== 1 ||
+  googleOAuthCalls[0].provider !== "google" ||
+  googleOAuthCalls[0].options.redirectTo !== "http://localhost"
+) {
+  console.log("FAIL Google sign-in starts Supabase OAuth with the current origin");
+  process.exitCode = 1;
+} else {
+  console.log("ok Google sign-in starts Supabase OAuth with the current origin");
 }
 
 G.setScreen("main");

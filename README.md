@@ -100,6 +100,10 @@ npx firebase-tools deploy --only hosting --project neon-dash-app
 
 Add `https://neon-dash-app.web.app/**` to Supabase Authentication's allowed redirect URLs and allow `neon-dash-app.web.app` in the hCaptcha site settings. Vercel API CORS is restricted to the Firebase Hosting origin.
 
+### Google sign-in
+
+Create a Web OAuth client in Google Cloud. Add `https://neon-dash-app.web.app` and `https://neondash-beta.vercel.app` as authorized JavaScript origins, and set the authorized redirect URI to `https://kgomwihtlksvezvanyud.supabase.co/auth/v1/callback`. In Supabase Authentication → Providers → Google, enable Google and enter that OAuth client's ID and secret. Keep the secret in Supabase only; never put it in `supabase-config.js`. Add the Firebase and Vercel URLs to Supabase's allowed auth redirect URLs.
+
 ### Community backend setup
 
 Run the updated `supabase/schema.sql` in the Supabase SQL Editor before using the Player Hub or accepting scores. It creates private-by-default profiles, server-owned orb balances and item purchases, hashed promo-code redemption, online presence, public hosted-level RPCs, report-based level moderation, and a service-role-only score submission function. To grant yourself moderation access, find your user UUID under Supabase Authentication → Users and run `insert into public.community_moderators (user_id) values ('YOUR-AUTH-USER-UUID') on conflict do nothing;` in the SQL Editor. The moderation tab appears for users listed in that table; hiding/restoring a level resolves its pending reports while retaining report history. Orbs are obtained through promo codes; no real-money orb purchase option is shown in the shop. Generate high-entropy promo codes privately and insert only their SHA-256 hashes with the service role; plaintext codes are never queryable from the app or stored in the repository. Achievement badges are hidden unless marked verified; automatic score-based awards remain disabled because client-submitted scores do not prove an achievement.

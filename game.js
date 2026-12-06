@@ -590,20 +590,28 @@ async function submitEmailAuth(event) {
   );
 }
 
-async function signInWithDiscord() {
+async function signInWithOAuthProvider(provider, providerName) {
   if (!supabaseClient) {
     showAccountMessage("Configure Supabase in supabase-config.js first");
     return;
   }
   try {
     const { error } = await supabaseClient.auth.signInWithOAuth({
-      provider: "discord",
+      provider,
       options: { redirectTo: window.location.origin },
     });
-    if (error) showAccountMessage(`Discord sign-in failed: ${error.message}`);
+    if (error) showAccountMessage(`${providerName} sign-in failed: ${error.message}`);
   } catch (error) {
-    showAccountMessage(`Discord sign-in failed: ${error.message}`);
+    showAccountMessage(`${providerName} sign-in failed: ${error.message}`);
   }
+}
+
+function signInWithGoogle() {
+  return signInWithOAuthProvider("google", "Google");
+}
+
+function signInWithDiscord() {
+  return signInWithOAuthProvider("discord", "Discord");
 }
 
 async function signOutFromAccount() {
@@ -4882,7 +4890,7 @@ function drawAccountMenu() {
   const actions = [
     { label: "Email sign up", color: "#44ddff" },
     { label: "Email sign in", color: "#44ddff" },
-    { label: "Continue with Google", color: "#777777", comingSoon: true },
+    { label: "Continue with Google", color: "#4285F4" },
     { label: "Continue with Discord", color: "#5865F2" },
   ];
   if (discordState === "ready") {
@@ -5177,7 +5185,7 @@ function menuAction() {
     const inviteOffset = discordState === "ready" ? 1 : 0;
     if (menuSel === 0) openEmailAuth("signup");
     else if (menuSel === 1) openEmailAuth("signin");
-    else if (menuSel === 2) window.alert("Google sign-in is coming soon!");
+    else if (menuSel === 2) signInWithGoogle();
     else if (menuSel === 3) signInWithDiscord();
     else if (menuSel === 4 && inviteOffset) discordInvite();
     else if (menuSel === 4 + inviteOffset) signOutFromAccount();
