@@ -44,6 +44,10 @@ function landscapePhone() {
   return coarsePointer && viewportWidth > viewportHeight && viewportHeight < 560;
 }
 
+function landscapeGameplayZoom() {
+  return landscapePhone() ? 1.1 : 1;
+}
+
 // -------------------- Constants --------------------
 const PS = 38; // player size
 
@@ -528,21 +532,40 @@ function openEmailAuth(mode) {
   const form = document.getElementById("auth-form");
   const title = document.getElementById("auth-title");
   const submit = document.getElementById("auth-submit");
+  const identifierLabel = document.getElementById("auth-identifier-label");
+  const identifier = document.getElementById("auth-email");
   const password = document.getElementById("auth-password");
   const error = document.getElementById("auth-error");
-  if (!modal || !form || !title || !submit || !password || !error) {
+  const hint = document.getElementById("auth-hint");
+  if (!modal || !form || !title || !submit || !identifierLabel || !identifier || !password || !error || !hint) {
     showAccountMessage("Email sign-in form is unavailable");
     return;
   }
   authFormMode = mode;
-  title.textContent = mode === "signup" ? "Create account" : "Sign in";
+  const uuidMode = mode === "uuid";
+  title.textContent = mode === "signup" ? "Create account" : uuidMode ? "Sign in with UUID" : "Sign in";
   submit.textContent = mode === "signup" ? "Sign up" : "Sign in";
+  identifierLabel.textContent = uuidMode ? "Account UUID" : "Email";
+  identifier.type = uuidMode ? "text" : "email";
+  identifier.autocomplete = uuidMode ? "username" : "email";
+  identifier.inputMode = uuidMode ? "text" : "email";
+  identifier.maxLength = uuidMode ? 36 : 254;
+  if (uuidMode) {
+    identifier.pattern = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    identifier.placeholder = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
+  } else {
+    identifier.removeAttribute("pattern");
+    identifier.placeholder = "";
+  }
   password.autocomplete = mode === "signup" ? "new-password" : "current-password";
+  hint.textContent = uuidMode
+    ? "Enter your Neon Dash account UUID and the password for that account."
+    : "";
   error.textContent = "";
   form.reset();
   modal.hidden = false;
   configureAuthCaptcha();
-  document.getElementById("auth-email").focus();
+  identifier.focus();
 }
 
 async function submitEmailAuth(event) {
@@ -561,17 +584,31 @@ async function submitEmailAuth(event) {
   errorEl.textContent = "";
   let result;
   try {
-    result = authFormMode === "signup"
-      ? await supabaseClient.auth.signUp({
-          email,
-          password,
-          options: { emailRedirectTo: window.location.origin, captchaToken },
-        })
-      : await supabaseClient.auth.signInWithPassword({
-          email,
-          password,
-          options: { captchaToken },
-        });
+    if (authFormMode === "uuid") {
+      const response = await fetch(apiUrl("/api/uuid-login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: email, password, captchaToken }),
+      });
+      const session = await response.json();
+      if (!response.ok) throw new Error(session.error || "UUID sign-in failed");
+      result = await supabaseClient.auth.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+      });
+    } else {
+      result = authFormMode === "signup"
+        ? await supabaseClient.auth.signUp({
+            email,
+            password,
+            options: { emailRedirectTo: window.location.origin, captchaToken },
+          })
+        : await supabaseClient.auth.signInWithPassword({
+            email,
+            password,
+            options: { captchaToken },
+          });
+    }
   } catch (error) {
     resetAuthCaptcha();
     errorEl.textContent = error.message || "Authentication request failed";
@@ -612,6 +649,22 @@ function signInWithGoogle() {
 
 function signInWithDiscord() {
   return signInWithOAuthProvider("discord", "Discord");
+}
+
+function copyAccountUuid() {
+  if (!authUser || typeof authUser.id !== "string") {
+    showAccountMessage("Sign in to view your account UUID");
+    return;
+  }
+  const id = authUser.id;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(id).then(
+      () => showAccountMessage("Account UUID copied"),
+      () => window.prompt("Your Neon Dash account UUID:", id)
+    );
+  } else {
+    window.prompt("Your Neon Dash account UUID:", id);
+  }
 }
 
 async function signOutFromAccount() {
@@ -1333,8 +1386,8 @@ window.addEventListener("keydown", (e) => {
           ? levels.length + 1
           : menuScreen === "settings"
           ? 17
-          : menuScreen === "account" && discordState === "ready"
-            ? 6
+          : menuScreen === "account"
+            ? accountMenuActions().length - 1
             : 5;
     if (c === "ArrowDown") menuSel = Math.min(menuSel + 1, max);
     if (c === "ArrowUp") menuSel = Math.max(menuSel - 1, 0);
@@ -4887,19 +4940,7 @@ function drawAccountMenu() {
   const gap = rowHeight + (compact ? 3 : 8);
   const bw = Math.min(420, W * 0.78);
   const bx = W / 2 - bw / 2;
-  const actions = [
-    { label: "Email sign up", color: "#44ddff" },
-    { label: "Email sign in", color: "#44ddff" },
-    { label: "Continue with Google", color: "#4285F4" },
-    { label: "Continue with Discord", color: "#5865F2" },
-  ];
-  if (discordState === "ready") {
-    actions.push({ label: "Discord invite", color: "#5865F2" });
-  }
-  actions.push(
-    { label: "Sign out", color: "#ff6b6b" },
-    { label: "\u2190  Back", color: "#aa88ff" }
-  );
+  const actions = accountMenuActions();
   const top = compact
     ? Math.min(H * 0.24, H - actions.length * gap - 8)
     : Math.min(H * 0.32, H - actions.length * gap - 12);
@@ -4933,11 +4974,54 @@ function drawAccountMenu() {
     rRect(bx, y, bw, rowHeight, 9);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = action.comingSoon ? "rgba(255,255,255,0.5)" : "#fff";
+    ctx.fillStyle = "#fff";
     ctx.font = `bold ${compact ? 13 : 16}px "Segoe UI", system-ui, sans-serif`;
     ctx.fillText(action.label, W / 2, y + rowHeight * 0.65, bw - 24);
     menuBtns.push({ x: bx, y, w: bw, h: rowHeight, act: index });
   });
+}
+
+function accountMenuActions() {
+  const actions = [
+    { id: "email-signup", label: "Email sign up", color: "#44ddff" },
+    { id: "email-signin", label: "Email sign in", color: "#44ddff" },
+  ];
+  if (isDiscordActivityContext()) {
+    if (!authUser) {
+      actions.push({ id: "uuid-signin", label: "Sign in with UUID", color: "#44ddff" });
+    }
+  } else {
+    actions.push(
+      { id: "google-signin", label: "Continue with Google", color: "#4285F4" },
+      { id: "discord-signin", label: "Continue with Discord", color: "#5865F2" }
+    );
+  }
+  if (authUser) {
+    actions.push({ id: "copy-uuid", label: "Copy account UUID", color: "#44ddff" });
+  }
+  if (discordState === "ready") {
+    actions.push({ id: "discord-invite", label: "Discord invite", color: "#5865F2" });
+  }
+  actions.push(
+    { id: "signout", label: "Sign out", color: "#ff6b6b" },
+    { id: "back", label: "\u2190  Back", color: "#aa88ff" }
+  );
+  return actions;
+}
+
+function runAccountMenuAction(actionId) {
+  if (actionId === "email-signup") openEmailAuth("signup");
+  else if (actionId === "email-signin") openEmailAuth("signin");
+  else if (actionId === "uuid-signin" && isDiscordActivityContext()) openEmailAuth("uuid");
+  else if (actionId === "copy-uuid") copyAccountUuid();
+  else if (actionId === "google-signin" && !isDiscordActivityContext()) signInWithGoogle();
+  else if (actionId === "discord-signin" && !isDiscordActivityContext()) signInWithDiscord();
+  else if (actionId === "discord-invite" && discordState === "ready") discordInvite();
+  else if (actionId === "signout") signOutFromAccount();
+  else if (actionId === "back") {
+    menuScreen = "settings";
+    menuSel = 12;
+  }
 }
 
 function drawLeaderboardMenu() {
@@ -5182,17 +5266,8 @@ function menuAction() {
     else if (menuSel === 16) window.location.href = "terms.html";
     else if (menuSel === 17) installPwa();
   } else if (menuScreen === "account") {
-    const inviteOffset = discordState === "ready" ? 1 : 0;
-    if (menuSel === 0) openEmailAuth("signup");
-    else if (menuSel === 1) openEmailAuth("signin");
-    else if (menuSel === 2) signInWithGoogle();
-    else if (menuSel === 3) signInWithDiscord();
-    else if (menuSel === 4 && inviteOffset) discordInvite();
-    else if (menuSel === 4 + inviteOffset) signOutFromAccount();
-    else if (menuSel === 5 + inviteOffset) {
-      menuScreen = "settings";
-      menuSel = 12;
-    }
+    const action = accountMenuActions()[menuSel];
+    if (action) runAccountMenuAction(action.id);
   } else if (menuScreen === "community") {
     menuScreen = "main";
     menuSel = 0;
@@ -6080,6 +6155,14 @@ function frame() {
     drawEditor();
   } else {
     ctx.save();
+    const zoom = landscapeGameplayZoom();
+    if (zoom !== 1) {
+      const anchorX = camAnchor();
+      const anchorY = H / 2;
+      ctx.translate(anchorX, anchorY);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-anchorX, -anchorY);
+    }
     ctx.translate(shakeX, shakeY);
     drawBG();
     drawGroundAndCeil();

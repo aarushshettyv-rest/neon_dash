@@ -36,7 +36,7 @@ function makeEl(id) {
     setAttribute() {}, getAttribute: () => null, removeAttribute() {},
     querySelector: () => makeEl("q"), querySelectorAll: () => [],
     getContext: () => ctxStub,
-    focus() {}, click() {}, showModal() {}, close() {},
+    focus() {}, click() {}, showModal() {}, close() {}, reset() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
   };
   return el;
@@ -139,7 +139,15 @@ const hook = `
   get gameState() { return gameState; },
   builtLevelNames() { return makeLevels().map((level) => level.name); },
   setOAuthClient(client) { supabaseClient = client; },
+  setAuthUser(user) { authUser = user; },
   signInWithGoogle() { return signInWithGoogle(); },
+  setDiscordActivity(value) { window.location.search = value ? "?frame_id=test" : ""; },
+  setMenuSelection(value) { menuSel = value; },
+  accountMenuActions() { return accountMenuActions(); },
+  runAccountMenuAction(actionId) { runAccountMenuAction(actionId); },
+  menuAction() { menuAction(); },
+  gameplayZoom() { return landscapeGameplayZoom(); },
+  isCoarsePointer() { return coarsePointer; },
   startLevel(index) { startLevel(index); },
   setMenuPointer(point) { menuPointer = point; },
   pointerOver(x, y, w, h) { return isMenuPointerOver(x, y, w, h); },
@@ -196,6 +204,67 @@ if (
 } else {
   console.log("ok Google sign-in starts Supabase OAuth with the current origin");
 }
+
+G.setDiscordActivity(true);
+const activityActions = G.accountMenuActions().map((action) => action.id);
+if (
+  activityActions.includes("discord-signin") ||
+  activityActions.includes("google-signin") ||
+  !activityActions.includes("uuid-signin")
+) {
+  console.log("FAIL Discord Activity account menu exposes unavailable OAuth or omits UUID sign-in");
+  process.exitCode = 1;
+} else {
+  console.log("ok Discord Activity account menu uses UUID sign-in instead of OAuth");
+}
+G.setScreen("account");
+G.draw();
+if (G.btns.length !== activityActions.length || G.btns.some((button, index) => button.act !== index)) {
+  console.log("FAIL Discord Activity account menu button indices do not match actions");
+  process.exitCode = 1;
+}
+G.setMenuSelection(activityActions.indexOf("uuid-signin"));
+G.menuAction();
+if (
+  elements["auth-modal"].hidden ||
+  elements["auth-email"].type !== "text" ||
+  elements["auth-identifier-label"].textContent !== "Account UUID" ||
+  elements["auth-hint"].textContent.indexOf("password") === -1
+) {
+  console.log("FAIL UUID sign-in form does not request UUID and existing password");
+  process.exitCode = 1;
+} else {
+  console.log("ok UUID sign-in requires the account password");
+}
+G.setDiscordActivity(false);
+const browserActions = G.accountMenuActions().map((action) => action.id);
+if (!browserActions.includes("discord-signin") || !browserActions.includes("google-signin")) {
+  console.log("FAIL provider sign-in options disappeared from regular browser");
+  process.exitCode = 1;
+} else {
+  console.log("ok OAuth options remain available outside Discord Activity");
+}
+G.setAuthUser({ id: "00000000-0000-0000-0000-000000000001" });
+if (!G.accountMenuActions().some((action) => action.id === "copy-uuid")) {
+  console.log("FAIL signed-in account menu does not offer account UUID access");
+  process.exitCode = 1;
+} else {
+  console.log("ok signed-in account menu exposes account UUID");
+}
+G.setDiscordActivity(true);
+const signedActivityActions = G.accountMenuActions().map((action) => action.id);
+if (
+  signedActivityActions.includes("uuid-signin") ||
+  signedActivityActions.includes("discord-signin") ||
+  !signedActivityActions.includes("copy-uuid")
+) {
+  console.log("FAIL signed-in Activity account actions are inconsistent");
+  process.exitCode = 1;
+} else {
+  console.log("ok signed-in Discord Activity can retrieve account UUID");
+}
+G.setAuthUser(null);
+G.setDiscordActivity(false);
 
 G.setScreen("main");
 G.setMenuPointer({ x: 100, y: 100 });
@@ -325,6 +394,22 @@ for (const [w, h, label] of SIZES) {
   } else {
     console.log(`ok   editor ${label} ${w}x${h} landscape=${G.landscape()} tools=${g.cols}x${g.rows} ${g.w}x${g.h} bar=${bar} top=${topH}`);
   }
+}
+
+G.resizeTo(844, 390);
+if (G.isCoarsePointer() && G.gameplayZoom() <= 1) {
+  failures++;
+  console.log("FAIL mobile landscape gameplay is not zoomed in");
+} else if (G.isCoarsePointer()) {
+  console.log("ok mobile landscape gameplay zoom");
+} else if (G.gameplayZoom() !== 1) {
+  failures++;
+  console.log("FAIL gameplay zoom changed on non-touch landscape");
+}
+G.resizeTo(1440, 900);
+if (G.gameplayZoom() !== 1) {
+  failures++;
+  console.log("FAIL gameplay zoom changed outside mobile landscape");
 }
 
 G.startLevel(1);

@@ -112,6 +112,16 @@ a:hover {
   min-height: 0;
 }
 
+.auth-hint:empty {
+  display: none;
+}
+
+.auth-hint {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 13px;
+}
+
 .auth-card input:focus-visible,
 .auth-actions button:focus-visible {
   outline: 2px solid #aa88ff;
