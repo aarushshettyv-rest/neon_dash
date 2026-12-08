@@ -69,6 +69,10 @@ class Element {
   removeAttribute(name) {
     delete this.attributes[name];
   }
+
+  reset() {
+    this.resetCalled = true;
+  }
 }
 
 function find(root, predicate) {
@@ -91,7 +95,9 @@ async function run() {
   for (const id of ["community-modal", "community-content", "community-status", "community-close"]) {
     elements.set(id, new Element("div"));
   }
-  const tabs = ["profile", "achievements", "shop", "levels", "moderation"].map((page) => {
+  const tabs = [
+    "profile", "achievements", "shop", "levels", "bug-report", "security", "moderation", "admin",
+  ].map((page) => {
     const tab = new Element("button");
     tab.dataset.communityPage = page;
     return tab;
@@ -106,7 +112,12 @@ async function run() {
     location: { href: "http://localhost:8000/?old=1" },
     addEventListener() {},
     setInterval() {},
+    confirm: () => true,
   };
+  Object.defineProperty(global, "navigator", {
+    configurable: true,
+    value: { clipboard: { async writeText() {} } },
+  });
   global.document = document;
   global.window = window;
   vm.runInThisContext(fs.readFileSync("community.js", "utf8"), { filename: "community.js" });
@@ -136,8 +147,27 @@ async function run() {
   };
   const userId = "01234567-89ab-cdef-0123-456789abcdef";
   const player = { balance: 700, owned: [], profile: publicProfile };
+  let moderator = false;
+  const calls = [];
   const client = {
-    async rpc(name) {
+    auth: {
+      async registerPasskey() {
+        return { data: { id: "passkey-1", friendly_name: "Test passkey" }, error: null };
+      },
+      passkey: {
+        async list() {
+          return {
+            data: [{ id: "passkey-1", friendly_name: "Test passkey", created_at: "2025-01-01T00:00:00Z" }],
+            error: null,
+          };
+        },
+        async delete() {
+          return { data: null, error: null };
+        },
+      },
+    },
+    async rpc(name, args) {
+      calls.push({ name, args });
       if (name === "get_shop_items") return { data: items, error: null };
       if (name === "get_my_player_data") return { data: player, error: null };
       if (name === "purchase_shop_item") {
@@ -150,7 +180,28 @@ async function run() {
         return { data: { ok: true, message: "Promo applied!" }, error: null };
       }
       if (name === "get_public_player_profile") return { data: publicProfile, error: null };
-      if (name === "is_community_moderator") return { data: false, error: null };
+      if (name === "is_community_moderator") return { data: moderator, error: null };
+      if (name === "get_bug_report_queue") {
+        return {
+          data: [{
+            report_id: "report-1",
+            category: "editor",
+            reporter: "Tester",
+            created_at: "2025-01-01T00:00:00Z",
+            title: "Editor issue",
+            details: "The editor did not save my level.",
+          }],
+          error: null,
+        };
+      }
+      if (name === "get_community_moderation_queue") return { data: [], error: null };
+      if (name === "submit_bug_report") return { data: "report-2", error: null };
+      if (name === "create_admin_promo_code") {
+        return {
+          data: { code: "NEON1234", orb_amount: args.p_orb_amount, max_uses: args.p_max_uses },
+          error: null,
+        };
+      }
       return { data: true, error: null };
     },
   };
@@ -158,6 +209,7 @@ async function run() {
   window.NDCommunity.configure({
     client,
     getUser: () => ({ id: userId }),
+    isDiscordActivity: false,
     getEditor: () => ({ name: "Test", objs: [] }),
     loadHostedLevel: () => false,
     applyProfile() {},
@@ -168,6 +220,9 @@ async function run() {
 
   const content = elements.get("community-content");
   const status = elements.get("community-status");
+  const adminTab = tabs.find((tab) => tab.dataset.communityPage === "admin");
+  const reportTab = tabs.find((tab) => tab.dataset.communityPage === "bug-report");
+  const securityTab = tabs.find((tab) => tab.dataset.communityPage === "security");
   assert.equal(content.children.find((child) => child.className === "community-shop-grid").children.length, 2);
   assert.equal(find(content, (element) => element.className.startsWith("community-item-preview")).style.background,
     "linear-gradient(135deg, #ff4f81, #ffb347)");
@@ -197,7 +252,66 @@ async function run() {
   await new Promise(setImmediate);
   assert.ok(find(content, (element) => element.textContent.includes("NeonTester")));
 
-  console.log("Player Hub shop UI tests passed");
+  window.NDCommunity.open("bug-report");
+  await new Promise(setImmediate);
+  const reportForm = find(content, (element) => element.tagName === "form");
+  const reportCategory = find(reportForm, (element) => element.tagName === "select");
+  reportCategory.value = "gameplay";
+  const reportTitle = find(reportForm, (element) => element.tagName === "input");
+  reportTitle.value = "A bug title";
+  const details = find(reportForm, (element) => element.tagName === "textarea");
+  details.value = "This is a detailed report with steps to reproduce.";
+  await reportForm.dispatch("submit");
+  assert.ok(calls.some((call) =>
+    call.name === "submit_bug_report" &&
+    call.args.p_title === "A bug title" &&
+    call.args.p_details === details.value
+  ));
+  assert.equal(status.textContent, "Bug report sent. Thank you for helping improve Neon Dash.");
+
+  window.NDCommunity.open("security");
+  await new Promise(setImmediate);
+  assert.ok(find(content, (element) => element.textContent.includes("Test passkey")));
+  const register = find(content, (element) => element.tagName === "button" && element.textContent === "Add a passkey");
+  await register.dispatch("click");
+  assert.match(status.textContent, /Passkey added/);
+
+  moderator = true;
+  window.NDCommunity.open("admin");
+  await new Promise(setImmediate);
+  assert.equal(adminTab.hidden, false);
+  assert.ok(find(content, (element) => element.textContent.includes("The editor did not save my level.")));
+  const promoForm = find(content, (element) => element.tagName === "form");
+  const promoInputs = findAll(promoForm, (element) => element.tagName === "input");
+  promoInputs[0].value = "200";
+  promoInputs[1].value = "3";
+  await promoForm.dispatch("submit");
+  assert.ok(find(content, (element) => element.textContent.includes("NEON1234")));
+  assert.match(status.textContent, /Code generated/);
+
+  window.NDCommunity.configure({
+    client,
+    getUser: () => ({ id: userId }),
+    isDiscordActivity: true,
+    getEditor: () => ({ name: "Test", objs: [] }),
+    loadHostedLevel: () => false,
+    applyProfile() {},
+    openSignIn() {},
+  });
+  window.NDCommunity.open("profile");
+  await new Promise(setImmediate);
+  assert.equal(reportTab.hidden, true);
+  assert.equal(securityTab.hidden, true);
+  assert.equal(adminTab.hidden, true);
+  window.NDCommunity.open("bug-report");
+  await new Promise(setImmediate);
+  assert.equal(find(content, (element) => element.tagName === "form"), null);
+  assert.match(status.textContent, /not in Discord Activity/);
+  window.NDCommunity.open("admin");
+  await new Promise(setImmediate);
+  assert.match(status.textContent, /admin panel is available on the website/);
+
+  console.log("Player Hub UI tests passed");
 }
 
 run().catch((error) => {

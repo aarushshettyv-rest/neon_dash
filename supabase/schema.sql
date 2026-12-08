@@ -372,6 +372,16 @@ begin
     insert into public.player_achievements (user_id, achievement_id, verified)
     values (p_user_id, 'all_levels_clear', true)
     on conflict (user_id, achievement_id) do update set verified = true;
+
+    insert into public.orb_transactions (user_id, amount, reason, reference)
+    values (p_user_id, 200, 'neon_champ_reward', p_user_id::text)
+    on conflict (reason, reference) do nothing;
+    if found then
+      update public.orb_wallets
+         set balance = balance + 200, updated_at = now()
+       where user_id = p_user_id;
+      if not found then raise exception 'wallet not found'; end if;
+    end if;
   end if;
 
   return v_row;
@@ -498,8 +508,13 @@ create table if not exists public.promo_codes (
   max_uses integer not null default 1 check (max_uses > 0),
   use_count integer not null default 0 check (use_count >= 0 and use_count <= max_uses),
   expires_at timestamptz,
-  active boolean not null default true
+  active boolean not null default true,
+  created_by uuid references auth.users (id) on delete set null,
+  created_at timestamptz not null default now()
 );
+alter table public.promo_codes
+  add column if not exists created_by uuid references auth.users (id) on delete set null,
+  add column if not exists created_at timestamptz not null default now();
 comment on table public.promo_codes is
   'Promo codes are stored as SHA-256 hashes only. Insert hashes with the service role; never store or expose plaintext codes.';
 comment on column public.promo_codes.code_hash is
@@ -547,6 +562,20 @@ create table if not exists public.community_moderators (
   user_id uuid primary key references auth.users (id) on delete cascade,
   created_at timestamptz not null default now()
 );
+comment on table public.community_moderators is
+  'Trusted moderator/admin allowlist. Add members only through privileged SQL or the Supabase dashboard.';
+
+create table if not exists public.bug_reports (
+  report_id uuid primary key default gen_random_uuid(),
+  reporter_id uuid not null references auth.users (id) on delete cascade,
+  category text not null check (category in ('gameplay', 'editor', 'account', 'interface', 'other')),
+  title text not null check (length(title) between 4 and 100),
+  details text not null check (length(details) between 20 and 4000),
+  status text not null default 'open' check (status in ('open', 'resolved')),
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz,
+  resolved_by uuid references auth.users (id) on delete set null
+);
 
 create index if not exists community_levels_published_idx
   on public.community_levels (created_at desc) where status = 'published';
@@ -554,6 +583,8 @@ create index if not exists community_levels_author_idx
   on public.community_levels (author_id, created_at desc);
 create index if not exists promo_attempts_user_time_idx
   on public.promo_attempts (user_id, attempted_at desc);
+create index if not exists bug_reports_open_idx
+  on public.bug_reports (created_at desc) where status = 'open';
 
 insert into public.shop_items (item_id, title, item_type, price, item_data) values
   ('gradient_sunset', 'Sunset Gradient', 'gradient', 250,
@@ -576,7 +607,7 @@ on conflict (package_id) do nothing;
 insert into public.achievement_catalog (achievement_id, title, description, badge) values
   ('first_clear', 'First Finish', 'Complete a built-in level in a verified normal run.', '★'),
   ('coin_collector', 'Coin Collector', 'Collect all three coins in a verified normal run.', '◆'),
-  ('all_levels_clear', 'Neon Champion', 'Complete every built-in level in verified normal runs.', '✦')
+  ('all_levels_clear', 'Neon Champion', 'Complete all five built-in levels in verified normal runs (no practice). One-time 200-orb reward.', '✦')
 on conflict (achievement_id) do update
   set description = excluded.description;
 
@@ -593,13 +624,14 @@ alter table public.promo_attempts enable row level security;
 alter table public.community_levels enable row level security;
 alter table public.community_level_reports enable row level security;
 alter table public.community_moderators enable row level security;
+alter table public.bug_reports enable row level security;
 
 revoke all on public.player_profiles, public.orb_wallets, public.orb_transactions,
   public.shop_items, public.player_shop_items, public.achievement_catalog,
   public.orb_packages,
   public.player_achievements, public.promo_codes, public.promo_redemptions,
   public.promo_attempts, public.community_levels, public.community_level_reports,
-  public.community_moderators
+  public.community_moderators, public.bug_reports
   from anon, authenticated;
 
 drop policy if exists "Published community levels are readable" on public.community_levels;
@@ -902,7 +934,7 @@ begin
     return jsonb_build_object('ok', false, 'message', 'Too many attempts; try again later');
   end if;
   insert into public.promo_attempts (user_id) values (v_uid);
-  v_hash := digest(upper(btrim(p_code)), 'sha256');
+  v_hash := extensions.digest(upper(btrim(p_code)), 'sha256');
   select * into v_promo from public.promo_codes
     where code_hash = v_hash and active and use_count < max_uses
       and (expires_at is null or expires_at > now())
@@ -1023,6 +1055,140 @@ as $$
   );
 $$;
 
+create or replace function public.submit_bug_report(
+  p_category text, p_title text, p_details text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_title text := btrim(coalesce(p_title, ''));
+  v_details text := btrim(coalesce(p_details, ''));
+  v_report_id uuid;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if p_category is null or p_category not in ('gameplay', 'editor', 'account', 'interface', 'other') then
+    raise exception 'invalid bug report category';
+  end if;
+  if length(v_title) not between 4 and 100 then
+    raise exception 'title must be 4-100 characters';
+  end if;
+  if length(v_details) not between 20 and 4000 then
+    raise exception 'details must be 20-4000 characters';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_uid::text || ':bug-report', 0));
+  if (select count(*) from public.bug_reports
+      where reporter_id = v_uid and created_at > now() - interval '1 hour') >= 3 then
+    raise exception 'report limit reached; try again later';
+  end if;
+
+  insert into public.bug_reports (reporter_id, category, title, details)
+  values (v_uid, p_category, v_title, v_details)
+  returning report_id into v_report_id;
+  return v_report_id;
+end;
+$$;
+
+create or replace function public.get_bug_report_queue()
+returns setof jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not exists (
+    select 1 from public.community_moderators where user_id = auth.uid()
+  ) then
+    raise exception 'admin access required';
+  end if;
+
+  return query
+    select jsonb_build_object(
+      'report_id', r.report_id,
+      'category', r.category,
+      'title', r.title,
+      'details', r.details,
+      'reporter', case when p.is_public then p.username else 'Player' end,
+      'created_at', r.created_at
+    )
+    from public.bug_reports r
+    join public.player_profiles p on p.user_id = r.reporter_id
+    where r.status = 'open'
+    order by r.created_at asc
+    limit 100;
+end;
+$$;
+
+create or replace function public.resolve_bug_report(p_report_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not exists (
+    select 1 from public.community_moderators where user_id = auth.uid()
+  ) then
+    raise exception 'admin access required';
+  end if;
+  update public.bug_reports
+     set status = 'resolved', resolved_at = now(), resolved_by = auth.uid()
+   where report_id = p_report_id and status = 'open';
+  return found;
+end;
+$$;
+
+create or replace function public.create_admin_promo_code(
+  p_orb_amount bigint, p_max_uses integer default 1, p_expires_at timestamptz default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_code text;
+  v_hash bytea;
+begin
+  if auth.uid() is null or not exists (
+    select 1 from public.community_moderators where user_id = auth.uid()
+  ) then
+    raise exception 'admin access required';
+  end if;
+  if p_orb_amount is null or p_orb_amount not between 1 and 1000000 then
+    raise exception 'orb amount must be 1-1000000';
+  end if;
+  if p_max_uses is null or p_max_uses not between 1 and 1000000 then
+    raise exception 'max uses must be 1-1000000';
+  end if;
+  if p_expires_at is not null and p_expires_at <= now() then
+    raise exception 'expiry must be in the future';
+  end if;
+
+  loop
+    v_code := upper(encode(extensions.gen_random_bytes(16), 'hex'));
+    v_hash := extensions.digest(v_code, 'sha256');
+    insert into public.promo_codes (
+      code_hash, orb_amount, max_uses, expires_at, created_by
+    )
+    values (v_hash, p_orb_amount, p_max_uses, p_expires_at, auth.uid())
+    on conflict (code_hash) do nothing;
+    exit when found;
+  end loop;
+
+  return jsonb_build_object(
+    'code', v_code,
+    'orb_amount', p_orb_amount,
+    'max_uses', p_max_uses,
+    'expires_at', p_expires_at
+  );
+end;
+$$;
+
 create or replace function public.get_community_moderation_queue()
 returns setof jsonb
 language plpgsql
@@ -1137,6 +1303,11 @@ revoke all on function public.search_community_levels(text, integer) from public
 revoke all on function public.get_community_level(uuid) from public;
 revoke all on function public.report_community_level(uuid, text) from public, anon;
 revoke all on function public.is_community_moderator() from public, anon;
+revoke all on function public.submit_bug_report(text, text, text) from public, anon;
+revoke all on function public.get_bug_report_queue() from public, anon;
+revoke all on function public.resolve_bug_report(uuid) from public, anon;
+revoke all on function public.create_admin_promo_code(bigint, integer, timestamptz)
+  from public, anon;
 revoke all on function public.get_community_moderation_queue() from public, anon;
 revoke all on function public.moderate_community_level(uuid, text) from public, anon;
 revoke all on function public.grant_paid_orbs(uuid, bigint, text) from public, anon, authenticated;
@@ -1157,6 +1328,11 @@ grant execute on function public.search_community_levels(text, integer) to anon,
 grant execute on function public.get_community_level(uuid) to anon, authenticated;
 grant execute on function public.report_community_level(uuid, text) to authenticated;
 grant execute on function public.is_community_moderator() to authenticated;
+grant execute on function public.submit_bug_report(text, text, text) to authenticated;
+grant execute on function public.get_bug_report_queue() to authenticated;
+grant execute on function public.resolve_bug_report(uuid) to authenticated;
+grant execute on function public.create_admin_promo_code(bigint, integer, timestamptz)
+  to authenticated;
 grant execute on function public.get_community_moderation_queue() to authenticated;
 grant execute on function public.moderate_community_level(uuid, text) to authenticated;
 grant execute on function public.grant_paid_orbs(uuid, bigint, text) to service_role;

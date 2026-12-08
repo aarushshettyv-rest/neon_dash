@@ -651,6 +651,20 @@ function signInWithDiscord() {
   return signInWithOAuthProvider("discord", "Discord");
 }
 
+async function signInWithPasskey() {
+  if (!supabaseClient || isDiscordActivityContext()) {
+    showAccountMessage("Passkey sign-in is unavailable here");
+    return;
+  }
+  try {
+    const { error } = await supabaseClient.auth.signInWithPasskey();
+    if (error) throw error;
+    showAccountMessage("Signed in with passkey");
+  } catch (error) {
+    showAccountMessage(`Passkey sign-in failed: ${error.message}`);
+  }
+}
+
 function copyAccountUuid() {
   if (!authUser || typeof authUser.id !== "string") {
     showAccountMessage("Sign in to view your account UUID");
@@ -680,6 +694,50 @@ async function signOutFromAccount() {
   }
 }
 
+async function deleteAccount() {
+  if (!supabaseClient || !authUser) {
+    showAccountMessage("Sign in before deleting your account");
+    return;
+  }
+  if (!window.confirm("Permanently delete your Neon Dash account and its cloud data? This cannot be undone. Sign in again within the last 10 minutes first. Offline progress on this device will remain.")) {
+    return;
+  }
+  if (window.prompt('Type DELETE to confirm account deletion:') !== "DELETE") {
+    showAccountMessage("Account deletion cancelled");
+    return;
+  }
+
+  try {
+    const { data, error: sessionError } = await supabaseClient.auth.getSession();
+    if (sessionError) throw sessionError;
+    const accessToken = data && data.session && data.session.access_token;
+    if (!accessToken) throw new Error("Your session expired. Sign in again and retry.");
+
+    const response = await fetch(apiUrl("/api/delete-account"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ confirmation: "DELETE" }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.error || "Account deletion failed.");
+    }
+
+    const { error: signOutError } = await supabaseClient.auth.signOut({ scope: "local" });
+    handleAuthSession(null);
+    if (signOutError) {
+      showAccountMessage("Account deleted, but this device could not clear the session. Reload the page.");
+      return;
+    }
+    showAccountMessage("Account deleted. Offline progress on this device was kept.");
+  } catch (error) {
+    showAccountMessage(`Account deletion failed: ${error.message}`);
+  }
+}
+
 function initializeSupabase() {
   const modal = document.getElementById("auth-modal");
   const form = document.getElementById("auth-form");
@@ -702,11 +760,14 @@ function initializeSupabase() {
     return;
   }
   try {
-    supabaseClient = window.supabase.createClient(config.url, config.anonKey);
+    supabaseClient = window.supabase.createClient(config.url, config.anonKey, {
+      auth: { experimental: { passkey: true } },
+    });
     if (window.NDCommunity) {
       window.NDCommunity.configure({
         client: supabaseClient,
         getUser: () => authUser,
+        isDiscordActivity: isDiscordActivityContext(),
         getEditor: () => ({ name: edName, objs: edObjs }),
         loadHostedLevel: (level) => {
           const validTypes = new Set(
@@ -4982,22 +5043,27 @@ function drawAccountMenu() {
 }
 
 function accountMenuActions() {
-  const actions = [
-    { id: "email-signup", label: "Email sign up", color: "#44ddff" },
-    { id: "email-signin", label: "Email sign in", color: "#44ddff" },
-  ];
-  if (isDiscordActivityContext()) {
-    if (!authUser) {
-      actions.push({ id: "uuid-signin", label: "Sign in with UUID", color: "#44ddff" });
-    }
-  } else {
+  const actions = [];
+  if (!authUser) {
     actions.push(
-      { id: "google-signin", label: "Continue with Google", color: "#4285F4" },
-      { id: "discord-signin", label: "Continue with Discord", color: "#5865F2" }
+      { id: "email-signup", label: "Email sign up", color: "#44ddff" },
+      { id: "email-signin", label: "Email sign in", color: "#44ddff" }
     );
+    if (isDiscordActivityContext()) {
+      actions.push({ id: "uuid-signin", label: "Sign in with UUID", color: "#44ddff" });
+    } else {
+      actions.push({ id: "passkey-signin", label: "Sign in with passkey", color: "#aa88ff" });
+      actions.push(
+        { id: "google-signin", label: "Continue with Google", color: "#4285F4" },
+        { id: "discord-signin", label: "Continue with Discord", color: "#5865F2" }
+      );
+    }
   }
   if (authUser) {
     actions.push({ id: "copy-uuid", label: "Copy account UUID", color: "#44ddff" });
+    if (!isDiscordActivityContext()) {
+      actions.push({ id: "delete-account", label: "Delete account", color: "#ff6b6b" });
+    }
   }
   if (discordState === "ready") {
     actions.push({ id: "discord-invite", label: "Discord invite", color: "#5865F2" });
@@ -5013,7 +5079,9 @@ function runAccountMenuAction(actionId) {
   if (actionId === "email-signup") openEmailAuth("signup");
   else if (actionId === "email-signin") openEmailAuth("signin");
   else if (actionId === "uuid-signin" && isDiscordActivityContext()) openEmailAuth("uuid");
+  else if (actionId === "passkey-signin" && !isDiscordActivityContext()) signInWithPasskey();
   else if (actionId === "copy-uuid") copyAccountUuid();
+  else if (actionId === "delete-account" && authUser) deleteAccount();
   else if (actionId === "google-signin" && !isDiscordActivityContext()) signInWithGoogle();
   else if (actionId === "discord-signin" && !isDiscordActivityContext()) signInWithDiscord();
   else if (actionId === "discord-invite" && discordState === "ready") discordInvite();

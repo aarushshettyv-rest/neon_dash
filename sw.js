@@ -1,12 +1,12 @@
-const CACHE_NAME = "neon-dash-v9";
+const CACHE_NAME = "neon-dash-v10";
 const SHELL = [
   "./",
   "./index.html",
-  "./game.js?v=26",
-  "./community.js?v=2",
+  "./game.js?v=27",
+  "./community.js?v=3",
   "./replay-format.js?v=1",
   "./demonic-saw.js?v=1",
-  "./styles.css?v=13",
+  "./styles.css?v=14",
   "./supabase-config.js?v=10",
   "./manifest.json",
   "./icon.svg",

@@ -141,6 +141,7 @@ const hook = `
   setOAuthClient(client) { supabaseClient = client; },
   setAuthUser(user) { authUser = user; },
   signInWithGoogle() { return signInWithGoogle(); },
+  signInWithPasskey() { return signInWithPasskey(); },
   setDiscordActivity(value) { window.location.search = value ? "?frame_id=test" : ""; },
   setMenuSelection(value) { menuSel = value; },
   accountMenuActions() { return accountMenuActions(); },
@@ -185,11 +186,16 @@ if (!G.builtLevelNames().includes("Demonic-Saw")) {
 }
 
 const googleOAuthCalls = [];
+let passkeySignInCalls = 0;
 G.setOAuthClient({
   auth: {
     signInWithOAuth(options) {
       googleOAuthCalls.push(options);
       return Promise.resolve({ error: null });
+    },
+    async signInWithPasskey() {
+      passkeySignInCalls += 1;
+      return { error: null };
     },
   },
 });
@@ -203,6 +209,13 @@ if (
   process.exitCode = 1;
 } else {
   console.log("ok Google sign-in starts Supabase OAuth with the current origin");
+}
+G.signInWithPasskey();
+if (passkeySignInCalls !== 1) {
+  console.log("FAIL passkey sign-in does not call Supabase Auth");
+  process.exitCode = 1;
+} else {
+  console.log("ok passkey sign-in uses Supabase Auth");
 }
 
 G.setDiscordActivity(true);
@@ -238,15 +251,20 @@ if (
 }
 G.setDiscordActivity(false);
 const browserActions = G.accountMenuActions().map((action) => action.id);
-if (!browserActions.includes("discord-signin") || !browserActions.includes("google-signin")) {
+if (
+  !browserActions.includes("discord-signin") ||
+  !browserActions.includes("google-signin") ||
+  !browserActions.includes("passkey-signin")
+) {
   console.log("FAIL provider sign-in options disappeared from regular browser");
   process.exitCode = 1;
 } else {
   console.log("ok OAuth options remain available outside Discord Activity");
 }
 G.setAuthUser({ id: "00000000-0000-0000-0000-000000000001" });
-if (!G.accountMenuActions().some((action) => action.id === "copy-uuid")) {
-  console.log("FAIL signed-in account menu does not offer account UUID access");
+const signedBrowserActions = G.accountMenuActions().map((action) => action.id);
+if (!signedBrowserActions.includes("copy-uuid") || !signedBrowserActions.includes("delete-account")) {
+  console.log("FAIL signed-in account menu omits account management actions");
   process.exitCode = 1;
 } else {
   console.log("ok signed-in account menu exposes account UUID");
@@ -256,6 +274,7 @@ const signedActivityActions = G.accountMenuActions().map((action) => action.id);
 if (
   signedActivityActions.includes("uuid-signin") ||
   signedActivityActions.includes("discord-signin") ||
+  signedActivityActions.includes("delete-account") ||
   !signedActivityActions.includes("copy-uuid")
 ) {
   console.log("FAIL signed-in Activity account actions are inconsistent");

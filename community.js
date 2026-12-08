@@ -5,8 +5,12 @@
   const closeButton = document.getElementById("community-close");
   const tabs = Array.from(document.querySelectorAll("[data-community-page]"));
   const moderationTab = tabs.find((tab) => tab.dataset.communityPage === "moderation");
+  const bugReportTab = tabs.find((tab) => tab.dataset.communityPage === "bug-report");
+  const securityTab = tabs.find((tab) => tab.dataset.communityPage === "security");
+  const adminTab = tabs.find((tab) => tab.dataset.communityPage === "admin");
   let client = null;
   let getUser = () => null;
+  let isDiscordActivity = false;
   let getEditor = () => ({ name: "Untitled", objs: [] });
   let loadHostedLevel = () => false;
   let applyProfile = () => {};
@@ -157,9 +161,9 @@
     return select;
   }
 
-  function authNotice() {
+  function authNotice(message) {
     if (getUser()) return true;
-    node(content, "p", "Sign in before creating a public profile or using the shop.");
+    node(content, "p", message || "Sign in before creating a public profile or using the shop.");
     button(content, "Open Account", openSignIn);
     return false;
   }
@@ -576,6 +580,212 @@
     setStatus(`${queue.length} reported level(s) in queue.`);
   }
 
+  async function renderBugReport(request) {
+    content.replaceChildren();
+    if (isDiscordActivity) {
+      setStatus("Bug reporting is available on the website, not in Discord Activity.");
+      return;
+    }
+    if (!authNotice("Sign in to submit a bug report.")) return;
+    node(content, "p", "Report a game, editor, account, or interface issue. Please do not include passwords or private information.");
+    const form = node(content, "form");
+    const category = addSelect(form, "Category", [
+      { value: "gameplay", label: "Gameplay" },
+      { value: "editor", label: "Level editor" },
+      { value: "account", label: "Account" },
+      { value: "interface", label: "Interface" },
+      { value: "other", label: "Other" },
+    ], "gameplay");
+    const title = addField(form, "Short title", "text", "", 100);
+    title.required = true;
+    title.minLength = 4;
+    const detailsLabel = node(form, "label", "What happened? Include steps to reproduce.");
+    const details = node(detailsLabel, "textarea");
+    details.required = true;
+    details.minLength = 20;
+    details.maxLength = 4000;
+    details.rows = 6;
+    const submit = button(form, "Send report");
+    submit.type = "submit";
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        await rpc("submit_bug_report", {
+          p_category: category.value,
+          p_title: title.value,
+          p_details: details.value,
+        });
+        if (request !== requestId) return;
+        form.reset();
+        setStatus("Bug report sent. Thank you for helping improve Neon Dash.");
+      } catch (error) {
+        setStatus(error.message);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    setStatus("");
+  }
+
+  async function renderSecurity(request) {
+    content.replaceChildren();
+    if (isDiscordActivity) {
+      setStatus("Account security is available on the website, not in Discord Activity.");
+      return;
+    }
+    if (!authNotice("Sign in to manage passkeys.")) return;
+    node(content, "p", "Passkeys are experimental in Supabase Auth and require passkey authentication to be enabled for this project.");
+    const register = button(content, "Add a passkey", async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        const { data, error } = await client.auth.registerPasskey();
+        if (error) throw error;
+        setStatus(`Passkey added${data && data.friendly_name ? `: ${data.friendly_name}` : "."}`);
+        await renderSecurity(request);
+      } catch (error) {
+        setStatus(error.message || "Could not register a passkey.");
+      } finally {
+        event.currentTarget.disabled = false;
+      }
+    });
+    register.className = "community-action";
+
+    try {
+      const { data, error } = await client.auth.passkey.list();
+      if (request !== requestId) return;
+      if (error) throw error;
+      const passkeys = Array.isArray(data) ? data : [];
+      node(content, "h3", "Your passkeys");
+      if (!passkeys.length) node(content, "p", "No passkeys registered yet.");
+      passkeys.forEach((passkey) => {
+        const row = node(content, "article", undefined, "community-card-row");
+        node(row, "strong", passkey.friendly_name || "Passkey");
+        node(row, "p", `Added ${new Date(passkey.created_at).toLocaleDateString()}`);
+        button(row, "Remove", async (event) => {
+          if (!window.confirm("Remove this passkey from your account?")) return;
+          event.currentTarget.disabled = true;
+          try {
+            const result = await client.auth.passkey.delete({ passkeyId: passkey.id });
+            if (result.error) throw result.error;
+            setStatus("Passkey removed.");
+            await renderSecurity(request);
+          } catch (error) {
+            setStatus(error.message || "Could not remove the passkey.");
+          } finally {
+            event.currentTarget.disabled = false;
+          }
+        });
+      });
+    } catch (error) {
+      setStatus(error.message || "Could not load passkeys.");
+    }
+  }
+
+  async function renderAdmin(request) {
+    content.replaceChildren();
+    if (isDiscordActivity) {
+      setStatus("The admin panel is available on the website, not in Discord Activity.");
+      return;
+    }
+    if (!authNotice("Sign in to access the admin panel.")) return;
+    node(content, "p", "Admin tools are restricted to accounts on the community moderator allowlist.");
+    setStatus("Loading admin tools…");
+    const [reports, levels] = await Promise.all([
+      rpc("get_bug_report_queue"),
+      rpc("get_community_moderation_queue"),
+    ]);
+    if (request !== requestId) return;
+
+    node(content, "h3", "Open bug reports");
+    if (!reports.length) node(content, "p", "No open bug reports.");
+    reports.forEach((report) => {
+      const row = node(content, "article", undefined, "community-card-row");
+      node(row, "small", `${report.category} · ${report.reporter} · ${new Date(report.created_at).toLocaleString()}`);
+      node(row, "h3", report.title);
+      node(row, "p", report.details);
+      button(row, "Resolve report", async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          const resolved = await rpc("resolve_bug_report", { p_report_id: report.report_id });
+          setStatus(resolved ? "Report resolved." : "Report was already resolved.");
+          await renderAdmin(request);
+        } catch (error) {
+          setStatus(error.message);
+        } finally {
+          event.currentTarget.disabled = false;
+        }
+      });
+    });
+
+    node(content, "h3", "Promo code generator");
+    node(content, "p", "Generated codes are shown only once. The database stores their hashes, never the plaintext.");
+    const form = node(content, "form");
+    const amount = addField(form, "Orbs per redemption", "number", "200");
+    amount.min = "1";
+    amount.max = "1000000";
+    amount.required = true;
+    const maxUses = addField(form, "Maximum uses", "number", "1");
+    maxUses.min = "1";
+    maxUses.max = "1000000";
+    maxUses.required = true;
+    const expires = addField(form, "Expiry (optional)", "date", "");
+    const generate = button(form, "Generate code");
+    generate.type = "submit";
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      generate.disabled = true;
+      try {
+        const result = await rpc("create_admin_promo_code", {
+          p_orb_amount: Number(amount.value),
+          p_max_uses: Number(maxUses.value),
+          p_expires_at: expires.value ? new Date(`${expires.value}T23:59:59`).toISOString() : null,
+        });
+        if (request !== requestId) return;
+        const issued = node(content, "article", undefined, "community-card-row");
+        node(issued, "p", `${result.orb_amount} orbs · ${result.max_uses} use(s)`);
+        node(issued, "code", result.code);
+        button(issued, "Copy code", async () => {
+          try {
+            await navigator.clipboard.writeText(result.code);
+            setStatus("Promo code copied.");
+          } catch (error) {
+            setStatus(error.message || "Could not copy the code.");
+          }
+        });
+        setStatus("Code generated. Copy and save it now; it cannot be retrieved later.");
+      } catch (error) {
+        setStatus(error.message);
+      } finally {
+        generate.disabled = false;
+      }
+    });
+
+    node(content, "h3", "Reported hosted levels");
+    if (!levels.length) node(content, "p", "No unresolved community-level reports.");
+    levels.forEach((level) => {
+      const row = node(content, "article", undefined, "community-card-row");
+      node(row, "strong", level.name);
+      node(row, "p", `${level.reports.length} unresolved report(s) · ${level.status}`);
+      button(row, level.status === "hidden" ? "Restore level" : "Hide level", async (event) => {
+        event.currentTarget.disabled = true;
+        try {
+          await rpc("moderate_community_level", {
+            p_level_id: level.level_id,
+            p_action: level.status === "hidden" ? "restore" : "hide",
+          });
+          setStatus(level.status === "hidden" ? "Level restored." : "Level hidden.");
+          await renderAdmin(request);
+        } catch (error) {
+          setStatus(error.message);
+        } finally {
+          event.currentTarget.disabled = false;
+        }
+      });
+    });
+    setStatus("");
+  }
+
   async function renderPage(page, profileId) {
     currentPage = page;
     tabs.forEach((tab) => {
@@ -591,6 +801,9 @@
       else if (page === "shop") await renderShop(thisRequest);
       else if (page === "levels") await renderLevels(thisRequest);
       else if (page === "moderation") await renderModeration(thisRequest);
+      else if (page === "bug-report") await renderBugReport(thisRequest);
+      else if (page === "security") await renderSecurity(thisRequest);
+      else if (page === "admin") await renderAdmin(thisRequest);
     } catch (error) {
       if (thisRequest === requestId) setStatus(error.message);
     }
@@ -611,6 +824,9 @@
 
   function open(page, profileId) {
     modal.hidden = false;
+    if (bugReportTab) bugReportTab.hidden = isDiscordActivity;
+    if (securityTab) securityTab.hidden = isDiscordActivity;
+    if (adminTab) adminTab.hidden = true;
     renderPage(page || currentPage, profileId);
     if (getUser()) {
       rpc("heartbeat_player").catch((error) => {
@@ -618,13 +834,16 @@
       });
       rpc("is_community_moderator").then((isModerator) => {
         moderationTab.hidden = !isModerator;
-        if (!isModerator && currentPage === "moderation") renderPage("profile");
+        if (adminTab) adminTab.hidden = !isModerator || isDiscordActivity;
+        if (!isModerator && ["moderation", "admin"].includes(currentPage)) renderPage("profile");
       }).catch((error) => {
         moderationTab.hidden = true;
+        if (adminTab) adminTab.hidden = true;
         console.warn("[community] Moderator check failed:", error.message);
       });
     } else {
       moderationTab.hidden = true;
+      if (adminTab) adminTab.hidden = true;
     }
   }
 
@@ -650,6 +869,7 @@
     configure(options) {
       client = options.client;
       getUser = options.getUser;
+      isDiscordActivity = Boolean(options.isDiscordActivity);
       getEditor = options.getEditor;
       loadHostedLevel = options.loadHostedLevel;
       applyProfile = options.applyProfile;
