@@ -170,13 +170,18 @@ const PLAYER_COLORS = [
   { label: "Green", value: "#39E98A" },
   { label: "Orange", value: "#FF813A" },
 ];
+const NINJA_COSMETIC_ACCENT = "#ff643d";
 let playerName = "Player";
 let playerSkin = "cube";
 let playerColor = "#00E5FF";
 let playerGradientItem = null;
 let playerEffectItem = null;
+let playerShipItem = null;
+let playerTrailItem = null;
 let playerGradientData = null;
 let playerEffectData = null;
+let playerShipData = null;
+let playerTrailData = null;
 let settingsMessage = "";
 let settingsMessageT = 0;
 function normalizeVolume(value, fallback) {
@@ -227,6 +232,8 @@ try {
   }
   if (typeof profile.gradientItem === "string") playerGradientItem = profile.gradientItem;
   if (typeof profile.effectItem === "string") playerEffectItem = profile.effectItem;
+  if (typeof profile.shipItem === "string") playerShipItem = profile.shipItem;
+  if (typeof profile.trailItem === "string") playerTrailItem = profile.trailItem;
 } catch (e) {}
 try {
   const ghosts = JSON.parse(localStorage.getItem("gd_ghosts") || "{}");
@@ -247,6 +254,8 @@ function savePlayerProfile() {
         color: playerColor,
         gradientItem: playerGradientItem,
         effectItem: playerEffectItem,
+        shipItem: playerShipItem,
+        trailItem: playerTrailItem,
       })
     );
     queueCloudSave();
@@ -444,6 +453,20 @@ function handleAuthSession(session) {
 function closeAuthDialog() {
   const modal = document.getElementById("auth-modal");
   if (modal) modal.hidden = true;
+  const identifierLabel = document.getElementById("auth-identifier-label");
+  const identifier = document.getElementById("auth-email");
+  const passwordLabel = document.getElementById("auth-password-label");
+  const password = document.getElementById("auth-password");
+  if (identifierLabel) identifierLabel.hidden = false;
+  if (identifier) {
+    identifier.hidden = false;
+    identifier.required = true;
+  }
+  if (passwordLabel) passwordLabel.hidden = false;
+  if (password) {
+    password.hidden = false;
+    password.required = true;
+  }
   resetAuthCaptcha();
 }
 
@@ -534,6 +557,7 @@ function openEmailAuth(mode) {
   const submit = document.getElementById("auth-submit");
   const identifierLabel = document.getElementById("auth-identifier-label");
   const identifier = document.getElementById("auth-email");
+  const passwordLabel = document.getElementById("auth-password-label");
   const password = document.getElementById("auth-password");
   const error = document.getElementById("auth-error");
   const hint = document.getElementById("auth-hint");
@@ -542,6 +566,12 @@ function openEmailAuth(mode) {
     return;
   }
   authFormMode = mode;
+  identifierLabel.hidden = false;
+  identifier.hidden = false;
+  identifier.required = true;
+  if (passwordLabel) passwordLabel.hidden = false;
+  password.hidden = false;
+  password.required = true;
   const uuidMode = mode === "uuid";
   title.textContent = mode === "signup" ? "Create account" : uuidMode ? "Sign in with UUID" : "Sign in";
   submit.textContent = mode === "signup" ? "Sign up" : "Sign in";
@@ -568,6 +598,42 @@ function openEmailAuth(mode) {
   identifier.focus();
 }
 
+function openPasskeyAuth() {
+  if (!supabaseClient || isDiscordActivityContext()) {
+    showAccountMessage("Passkey sign-in is unavailable here");
+    return;
+  }
+  const modal = document.getElementById("auth-modal");
+  const form = document.getElementById("auth-form");
+  const title = document.getElementById("auth-title");
+  const submit = document.getElementById("auth-submit");
+  const identifierLabel = document.getElementById("auth-identifier-label");
+  const identifier = document.getElementById("auth-email");
+  const passwordLabel = document.getElementById("auth-password-label");
+  const password = document.getElementById("auth-password");
+  const error = document.getElementById("auth-error");
+  const hint = document.getElementById("auth-hint");
+  if (!modal || !form || !title || !submit || !identifierLabel || !identifier || !password || !error || !hint) {
+    showAccountMessage("Passkey sign-in form is unavailable");
+    return;
+  }
+
+  authFormMode = "passkey";
+  title.textContent = "Sign in with passkey";
+  submit.textContent = "Continue with passkey";
+  identifierLabel.hidden = true;
+  identifier.hidden = true;
+  identifier.required = false;
+  if (passwordLabel) passwordLabel.hidden = true;
+  password.hidden = true;
+  password.required = false;
+  hint.textContent = "Complete hCaptcha, then continue with your passkey.";
+  error.textContent = "";
+  form.reset();
+  modal.hidden = false;
+  configureAuthCaptcha();
+}
+
 async function submitEmailAuth(event) {
   event.preventDefault();
   if (!supabaseClient) return;
@@ -581,6 +647,17 @@ async function submitEmailAuth(event) {
     return;
   }
   submit.disabled = true;
+  if (authFormMode === "passkey") {
+    try {
+      await signInWithPasskey(captchaToken);
+      closeAuthDialog();
+      showAccountMessage("Signed in with passkey");
+    } catch (error) {
+      resetAuthCaptcha();
+      errorEl.textContent = `Passkey sign-in failed: ${error.message || "Authentication request failed"}`;
+    }
+    return;
+  }
   errorEl.textContent = "";
   let result;
   try {
@@ -651,18 +728,17 @@ function signInWithDiscord() {
   return signInWithOAuthProvider("discord", "Discord");
 }
 
-async function signInWithPasskey() {
+async function signInWithPasskey(captchaToken) {
   if (!supabaseClient || isDiscordActivityContext()) {
-    showAccountMessage("Passkey sign-in is unavailable here");
-    return;
+    throw new Error("Passkey sign-in is unavailable here");
   }
-  try {
-    const { error } = await supabaseClient.auth.signInWithPasskey();
-    if (error) throw error;
-    showAccountMessage("Signed in with passkey");
-  } catch (error) {
-    showAccountMessage(`Passkey sign-in failed: ${error.message}`);
+  if (typeof captchaToken !== "string" || !captchaToken) {
+    throw new Error("Complete hCaptcha before continuing.");
   }
+  const { error } = await supabaseClient.auth.signInWithPasskey({
+    options: { captchaToken },
+  });
+  if (error) throw error;
 }
 
 function copyAccountUuid() {
@@ -808,11 +884,19 @@ function initializeSupabase() {
           }
           playerGradientItem = typeof profile.gradient_item === "string" ? profile.gradient_item : null;
           playerEffectItem = typeof profile.effect_item === "string" ? profile.effect_item : null;
+          playerShipItem = typeof profile.ship_item === "string" ? profile.ship_item : null;
+          playerTrailItem = typeof profile.trail_item === "string" ? profile.trail_item : null;
           const gradient = (catalog || []).find(
             (item) => item.item_id === playerGradientItem && item.item_type === "gradient"
           );
           const effect = (catalog || []).find(
             (item) => item.item_id === playerEffectItem && item.item_type === "effect"
+          );
+          const ship = (catalog || []).find(
+            (item) => item.item_id === playerShipItem && item.item_type === "ship"
+          );
+          const playerTrail = (catalog || []).find(
+            (item) => item.item_id === playerTrailItem && item.item_type === "trail"
           );
           playerGradientData =
             gradient && gradient.item_data &&
@@ -824,6 +908,16 @@ function initializeSupabase() {
             effect && effect.item_data &&
             /^#[0-9a-f]{6}$/i.test(effect.item_data.color || "")
               ? effect.item_data
+              : null;
+          playerShipData =
+            ship && ship.item_data && ship.item_data.style === "kunai" &&
+            /^#[0-9a-f]{6}$/i.test(ship.item_data.color || "")
+              ? ship.item_data
+              : null;
+          playerTrailData =
+            playerTrail && playerTrail.item_data && playerTrail.item_data.style === "shuriken" &&
+            /^#[0-9a-f]{6}$/i.test(playerTrail.item_data.color || "")
+              ? playerTrail.item_data
               : null;
           savePlayerProfile();
         },
@@ -3659,6 +3753,117 @@ function drawGhostReplay() {
   ctx.restore();
 }
 
+function drawKunaiShip(ctx, size, color) {
+  ctx.save();
+  ctx.shadowColor = color;
+  ctx.shadowBlur = size * 0.22;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+
+  ctx.beginPath();
+  ctx.arc(-size * 0.43, 0, size * 0.105, 0, Math.PI * 2);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.5, size * 0.055);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-size * 0.44, -size * 0.052);
+  ctx.lineTo(-size * 0.085, -size * 0.064);
+  ctx.lineTo(-size * 0.085, size * 0.064);
+  ctx.lineTo(-size * 0.44, size * 0.052);
+  ctx.closePath();
+  ctx.fillStyle = "#26314b";
+  ctx.fill();
+  ctx.strokeStyle = "#111827";
+  ctx.lineWidth = Math.max(1, size * 0.025);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1, size * 0.035);
+  for (let wrap = 0; wrap < 3; wrap++) {
+    const x = -size * 0.35 + wrap * size * 0.085;
+    ctx.beginPath();
+    ctx.moveTo(x - size * 0.035, -size * 0.05);
+    ctx.lineTo(x + size * 0.035, size * 0.05);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(-size * 0.105, -size * 0.12);
+  ctx.lineTo(-size * 0.105, size * 0.12);
+  ctx.strokeStyle = "#d5e4f4";
+  ctx.lineWidth = Math.max(1.5, size * 0.045);
+  ctx.stroke();
+
+  const blade = ctx.createLinearGradient(-size * 0.1, 0, size * 0.52, 0);
+  blade.addColorStop(0, "#8797ac");
+  blade.addColorStop(0.45, "#f5fbff");
+  blade.addColorStop(1, color);
+  ctx.beginPath();
+  ctx.moveTo(size * 0.52, 0);
+  ctx.lineTo(size * 0.025, -size * 0.225);
+  ctx.lineTo(-size * 0.075, -size * 0.085);
+  ctx.lineTo(-size * 0.105, 0);
+  ctx.lineTo(-size * 0.075, size * 0.085);
+  ctx.lineTo(size * 0.025, size * 0.225);
+  ctx.closePath();
+  ctx.fillStyle = blade;
+  ctx.fill();
+  ctx.strokeStyle = "#172033";
+  ctx.lineWidth = Math.max(1.5, size * 0.04);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-size * 0.035, 0);
+  ctx.lineTo(size * 0.43, 0);
+  ctx.strokeStyle = "rgba(54, 72, 96, 0.7)";
+  ctx.lineWidth = Math.max(1, size * 0.025);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawShurikenTrail(ctx, size, color, rotation) {
+  ctx.save();
+  ctx.rotate(rotation);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = size * 0.28;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  for (let point = 0; point < 8; point++) {
+    const angle = -Math.PI / 2 + point * Math.PI / 4;
+    const radius = point % 2 === 0 ? size * 0.5 : size * 0.19;
+    const x = Math.cos(angle) * radius;
+    const y = Math.sin(angle) * radius;
+    if (point === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "#20233b";
+  ctx.lineWidth = Math.max(1, size * 0.075);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = "rgba(255,255,255,0.78)";
+  ctx.lineWidth = Math.max(0.8, size * 0.045);
+  for (let blade = 0; blade < 4; blade++) {
+    const angle = -Math.PI / 2 + blade * Math.PI / 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(angle) * size * 0.12, Math.sin(angle) * size * 0.12);
+    ctx.lineTo(Math.cos(angle) * size * 0.37, Math.sin(angle) * size * 0.37);
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.105, 0, Math.PI * 2);
+  ctx.fillStyle = "#171b2e";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.85)";
+  ctx.lineWidth = Math.max(0.8, size * 0.04);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawPlayer() {
   drawGhostReplay();
   if (P.dead) return;
@@ -3695,7 +3900,14 @@ function drawPlayer() {
       ctx.globalAlpha = t.life * 0.32;
       const sz = size * (0.35 + t.life * 0.45);
       ctx.fillStyle = playerFillStyle(ctx, -sz / 2, -sz / 2, sz / 2, sz / 2);
-      if (t.ship) {
+      if (playerTrailData && playerTrailData.style === "shuriken") {
+        if (i % 3 === 0) {
+          ctx.globalAlpha = Math.min(0.82, t.life * 0.78);
+          drawShurikenTrail(ctx, sz, NINJA_COSMETIC_ACCENT, now() * 0.008 + i * 0.16);
+        }
+      } else if (t.ship && playerShipData && playerShipData.style === "kunai") {
+        drawKunaiShip(ctx, sz, NINJA_COSMETIC_ACCENT);
+      } else if (t.ship) {
         ctx.beginPath();
         ctx.moveTo(sz / 2, 0);
         ctx.lineTo(-sz / 2, -sz / 4);
@@ -3753,30 +3965,37 @@ function drawPlayer() {
 
   if (P.isShip) {
     ctx.save();
-    ctx.shadowColor = playerEffectData ? playerEffectData.color : playerColor;
+    ctx.shadowColor =
+      (playerShipData && playerShipData.style === "kunai" && NINJA_COSMETIC_ACCENT) ||
+      (playerEffectData && playerEffectData.color) ||
+      playerColor;
     ctx.shadowBlur = 18;
-    let shipFill;
-    if (playerGradientData) shipFill = playerFillStyle(ctx, -PS / 2, 0, PS / 2, 0);
-    else {
-      shipFill = ctx.createLinearGradient(-PS / 2, 0, PS / 2, 0);
-      shipFill.addColorStop(0, colorAlpha(playerColor, 0.68));
-      shipFill.addColorStop(1, playerColor);
+    if (playerShipData && playerShipData.style === "kunai") {
+      drawKunaiShip(ctx, PS, NINJA_COSMETIC_ACCENT);
+    } else {
+      let shipFill;
+      if (playerGradientData) shipFill = playerFillStyle(ctx, -PS / 2, 0, PS / 2, 0);
+      else {
+        shipFill = ctx.createLinearGradient(-PS / 2, 0, PS / 2, 0);
+        shipFill.addColorStop(0, colorAlpha(playerColor, 0.68));
+        shipFill.addColorStop(1, playerColor);
+      }
+      ctx.fillStyle = shipFill;
+      ctx.beginPath();
+      ctx.moveTo(PS / 2, 0);
+      ctx.lineTo(-PS / 2, -PS / 3);
+      ctx.lineTo(-PS / 3, 0);
+      ctx.lineTo(-PS / 2, PS / 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.globalAlpha = 0.3 + Math.sin(now() * 0.015) * 0.1;
+      ctx.fillStyle = playerColor;
+      ctx.fillRect(-PS * 0.8, -4, PS * 0.35, 8);
+      ctx.globalAlpha = 1;
     }
-    ctx.fillStyle = shipFill;
-    ctx.beginPath();
-    ctx.moveTo(PS / 2, 0);
-    ctx.lineTo(-PS / 2, -PS / 3);
-    ctx.lineTo(-PS / 3, 0);
-    ctx.lineTo(-PS / 2, PS / 3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.globalAlpha = 0.3 + Math.sin(now() * 0.015) * 0.1;
-    ctx.fillStyle = playerColor;
-    ctx.fillRect(-PS * 0.8, -4, PS * 0.35, 8);
-    ctx.globalAlpha = 1;
     ctx.restore();
   } else {
     ctx.save();
@@ -5079,7 +5298,7 @@ function runAccountMenuAction(actionId) {
   if (actionId === "email-signup") openEmailAuth("signup");
   else if (actionId === "email-signin") openEmailAuth("signin");
   else if (actionId === "uuid-signin" && isDiscordActivityContext()) openEmailAuth("uuid");
-  else if (actionId === "passkey-signin" && !isDiscordActivityContext()) signInWithPasskey();
+  else if (actionId === "passkey-signin" && !isDiscordActivityContext()) openPasskeyAuth();
   else if (actionId === "copy-uuid") copyAccountUuid();
   else if (actionId === "delete-account" && authUser) deleteAccount();
   else if (actionId === "google-signin" && !isDiscordActivityContext()) signInWithGoogle();

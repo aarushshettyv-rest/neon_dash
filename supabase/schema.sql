@@ -434,6 +434,8 @@ create table if not exists public.player_profiles (
   base_color text not null default '#00E5FF' check (base_color ~ '^#[0-9A-Fa-f]{6}$'),
   gradient_item text,
   effect_item text,
+  ship_item text,
+  trail_item text,
   social_url text,
   last_seen_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
@@ -441,8 +443,30 @@ create table if not exists public.player_profiles (
   check (username ~ '^[A-Za-z0-9_]{3,18}$'),
   check (social_url is null or (length(social_url) <= 2048 and social_url ~* '^https?://'))
 );
+alter table public.player_profiles
+  add column if not exists ship_item text,
+  add column if not exists trail_item text;
 create unique index if not exists player_profiles_username_ci_idx
   on public.player_profiles (lower(username));
+
+create table if not exists public.friend_requests (
+  requester_id uuid not null references auth.users (id) on delete cascade,
+  recipient_id uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (requester_id, recipient_id),
+  check (requester_id <> recipient_id)
+);
+create unique index if not exists friend_requests_one_direction_per_pair_idx
+  on public.friend_requests (least(requester_id, recipient_id), greatest(requester_id, recipient_id));
+
+create table if not exists public.player_friends (
+  user_low uuid not null references auth.users (id) on delete cascade,
+  user_high uuid not null references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_low, user_high),
+  check (user_low < user_high)
+);
+create index if not exists player_friends_user_high_idx on public.player_friends (user_high);
 
 create table if not exists public.orb_wallets (
   user_id uuid primary key references auth.users (id) on delete cascade,
@@ -463,11 +487,16 @@ create table if not exists public.orb_transactions (
 create table if not exists public.shop_items (
   item_id text primary key,
   title text not null,
-  item_type text not null check (item_type in ('gradient', 'effect')),
+  item_type text not null check (item_type in ('gradient', 'effect', 'ship', 'trail')),
   price bigint not null check (price > 0),
   item_data jsonb not null default '{}'::jsonb,
   active boolean not null default true
 );
+alter table public.shop_items
+  drop constraint if exists shop_items_item_type_check;
+alter table public.shop_items
+  add constraint shop_items_item_type_check
+  check (item_type in ('gradient', 'effect', 'ship', 'trail'));
 
 create table if not exists public.orb_packages (
   package_id text primary key,
@@ -591,10 +620,26 @@ insert into public.shop_items (item_id, title, item_type, price, item_data) valu
    '{"from":"#ff4f81","to":"#ffb347"}'::jsonb),
   ('gradient_aurora', 'Aurora Gradient', 'gradient', 400,
    '{"from":"#00e5ff","to":"#a66bff"}'::jsonb),
+  ('gradient_deep_space', 'Deep Space', 'gradient', 550,
+   '{"from":"#182848","to":"#7b2ff7"}'::jsonb),
+  ('gradient_toxic_bloom', 'Toxic Bloom', 'gradient', 450,
+   '{"from":"#39e98a","to":"#d4ff4f"}'::jsonb),
+  ('gradient_candy_neon', 'Candy Neon', 'gradient', 500,
+   '{"from":"#ff4fa3","to":"#8c52ff"}'::jsonb),
   ('effect_pulse', 'Pulse Aura', 'effect', 300,
    '{"color":"#44ddff","style":"pulse"}'::jsonb),
   ('effect_spark', 'Spark Trail', 'effect', 500,
-   '{"color":"#ffd43b","style":"spark"}'::jsonb)
+   '{"color":"#ffd43b","style":"spark"}'::jsonb),
+  ('effect_crimson_pulse', 'Crimson Pulse', 'effect', 400,
+   '{"color":"#ff4f6d","style":"pulse"}'::jsonb),
+  ('effect_violet_spark', 'Violet Comet', 'effect', 650,
+   '{"color":"#b58aff","style":"spark"}'::jsonb),
+  ('effect_mint_spark', 'Mint Spark', 'effect', 600,
+   '{"color":"#62ffd2","style":"spark"}'::jsonb),
+  ('ship_kunai', 'Kunai', 'ship', 800,
+   '{"style":"kunai","color":"#ff643d"}'::jsonb),
+  ('trail_shuriken', 'Shuriken Trail', 'trail', 700,
+   '{"style":"shuriken","color":"#ff643d"}'::jsonb)
 on conflict (item_id) do nothing;
 
 insert into public.orb_packages (package_id, orb_amount, price_minor, currency) values
@@ -612,6 +657,8 @@ on conflict (achievement_id) do update
   set description = excluded.description;
 
 alter table public.player_profiles enable row level security;
+alter table public.friend_requests enable row level security;
+alter table public.player_friends enable row level security;
 alter table public.orb_wallets enable row level security;
 alter table public.orb_transactions enable row level security;
 alter table public.shop_items enable row level security;
@@ -627,6 +674,7 @@ alter table public.community_moderators enable row level security;
 alter table public.bug_reports enable row level security;
 
 revoke all on public.player_profiles, public.orb_wallets, public.orb_transactions,
+  public.friend_requests, public.player_friends,
   public.shop_items, public.player_shop_items, public.achievement_catalog,
   public.orb_packages,
   public.player_achievements, public.promo_codes, public.promo_redemptions,
@@ -718,6 +766,8 @@ as $$
   order by c.achievement_id;
 $$;
 
+drop function if exists public.set_player_profile(text, text, text, text, boolean, text, text);
+drop function if exists public.set_player_profile(text, text, text, text, boolean, text, text, text, text);
 create or replace function public.set_player_profile(
   p_username text,
   p_skin text,
@@ -725,7 +775,9 @@ create or replace function public.set_player_profile(
   p_social_url text,
   p_is_public boolean,
   p_gradient_item text default null,
-  p_effect_item text default null
+  p_effect_item text default null,
+  p_ship_item text default null,
+  p_trail_item text default null
 )
 returns jsonb
 language plpgsql
@@ -756,6 +808,16 @@ begin
     join public.shop_items i using (item_id)
     where u.user_id = v_uid and i.item_id = p_effect_item and i.item_type = 'effect'
   ) then raise exception 'profile effect is not owned'; end if;
+  if p_ship_item is not null and not exists (
+    select 1 from public.player_shop_items u
+    join public.shop_items i using (item_id)
+    where u.user_id = v_uid and i.item_id = p_ship_item and i.item_type = 'ship'
+  ) then raise exception 'ship is not owned'; end if;
+  if p_trail_item is not null and not exists (
+    select 1 from public.player_shop_items u
+    join public.shop_items i using (item_id)
+    where u.user_id = v_uid and i.item_id = p_trail_item and i.item_type = 'trail'
+  ) then raise exception 'trail is not owned'; end if;
 
   update public.player_profiles set
     username = v_username,
@@ -765,6 +827,8 @@ begin
     is_public = coalesce(p_is_public, false),
     gradient_item = p_gradient_item,
     effect_item = p_effect_item,
+    ship_item = p_ship_item,
+    trail_item = p_trail_item,
     updated_at = now()
   where user_id = v_uid;
   if not found then raise exception 'player profile missing'; end if;
@@ -786,6 +850,8 @@ as $$
     'base_color', p.base_color,
     'gradient', gi.item_data,
     'effect', ei.item_data,
+    'ship', si.item_data,
+    'trail', ti.item_data,
     'social_url', p.social_url,
     'online', p.last_seen_at > now() - interval '90 seconds',
     'progress', coalesce((select sum(l.best_percent) from public.leaderboard l
@@ -804,6 +870,8 @@ as $$
   from public.player_profiles p
   left join public.shop_items gi on gi.item_id = p.gradient_item
   left join public.shop_items ei on ei.item_id = p.effect_item
+  left join public.shop_items si on si.item_id = p.ship_item and si.item_type = 'ship'
+  left join public.shop_items ti on ti.item_id = p.trail_item and ti.item_type = 'trail'
   where p.user_id = p_user_id;
 $$;
 
@@ -836,6 +904,143 @@ as $$
     and strpos(lower(p.username), lower(btrim(p_query))) > 0
   order by p.username
   limit least(greatest(coalesce(p_limit, 20), 1), 25);
+$$;
+
+create or replace function public.get_my_friends()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'friends', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'user_id', p.user_id, 'username', p.username,
+        'online', p.last_seen_at > now() - interval '90 seconds'
+      ) order by p.username)
+      from public.player_friends f
+      join public.player_profiles p
+        on p.user_id = case when f.user_low = auth.uid() then f.user_high else f.user_low end
+      where f.user_low = auth.uid() or f.user_high = auth.uid()
+    ), '[]'::jsonb),
+    'incoming', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'user_id', p.user_id, 'username', p.username, 'created_at', r.created_at
+      ) order by r.created_at)
+      from public.friend_requests r
+      join public.player_profiles p on p.user_id = r.requester_id
+      where r.recipient_id = auth.uid()
+    ), '[]'::jsonb),
+    'outgoing', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'user_id', p.user_id, 'username', p.username, 'created_at', r.created_at
+      ) order by r.created_at)
+      from public.friend_requests r
+      join public.player_profiles p on p.user_id = r.recipient_id
+      where r.requester_id = auth.uid()
+    ), '[]'::jsonb)
+  )
+  where auth.uid() is not null;
+$$;
+
+create or replace function public.send_friend_request(p_recipient_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if p_recipient_id is null or p_recipient_id = v_uid then
+    raise exception 'you cannot friend yourself';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    least(v_uid, p_recipient_id)::text || ':' || greatest(v_uid, p_recipient_id)::text, 0
+  ));
+  if not exists (
+    select 1 from public.player_profiles
+    where user_id = p_recipient_id and is_public
+  ) then raise exception 'player profile is private or unavailable'; end if;
+  if exists (
+    select 1 from public.player_friends
+    where user_low = least(v_uid, p_recipient_id)
+      and user_high = greatest(v_uid, p_recipient_id)
+  ) then raise exception 'already friends'; end if;
+  if exists (
+    select 1 from public.friend_requests
+    where requester_id = p_recipient_id and recipient_id = v_uid
+  ) then raise exception 'this player already sent you a request'; end if;
+  if (select count(*) from public.friend_requests where requester_id = v_uid) >= 50 then
+    raise exception 'too many pending friend requests';
+  end if;
+  insert into public.friend_requests (requester_id, recipient_id)
+    values (v_uid, p_recipient_id);
+end;
+$$;
+
+create or replace function public.respond_friend_request(p_requester_id uuid, p_accept boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_request public.friend_requests;
+begin
+  if v_uid is null then raise exception 'not authenticated'; end if;
+  if p_accept is null then raise exception 'invalid friend request response'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    least(v_uid, p_requester_id)::text || ':' || greatest(v_uid, p_requester_id)::text, 0
+  ));
+  delete from public.friend_requests
+  where requester_id = p_requester_id and recipient_id = v_uid
+  returning * into v_request;
+  if not found then raise exception 'friend request not found'; end if;
+  if p_accept then
+    insert into public.player_friends (user_low, user_high)
+      values (least(v_uid, p_requester_id), greatest(v_uid, p_requester_id))
+      on conflict do nothing;
+  end if;
+end;
+$$;
+
+create or replace function public.cancel_friend_request(p_recipient_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'not authenticated'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    least(auth.uid(), p_recipient_id)::text || ':' || greatest(auth.uid(), p_recipient_id)::text, 0
+  ));
+  delete from public.friend_requests
+  where requester_id = auth.uid() and recipient_id = p_recipient_id;
+  if not found then raise exception 'friend request not found'; end if;
+end;
+$$;
+
+create or replace function public.remove_friend(p_friend_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then raise exception 'not authenticated'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(
+    least(auth.uid(), p_friend_id)::text || ':' || greatest(auth.uid(), p_friend_id)::text, 0
+  ));
+  delete from public.player_friends
+  where user_low = least(auth.uid(), p_friend_id)
+    and user_high = greatest(auth.uid(), p_friend_id);
+  if not found then raise exception 'friend not found'; end if;
+end;
 $$;
 
 create or replace function public.heartbeat_player()
@@ -1290,9 +1495,15 @@ revoke all on function public.get_my_player_data() from public, anon;
 revoke all on function public.save_player_snapshot(jsonb) from public, anon;
 revoke all on function public.is_valid_level_objects(jsonb) from public, anon, authenticated;
 revoke all on function public.get_achievements() from public, anon;
-revoke all on function public.set_player_profile(text, text, text, text, boolean, text, text) from public, anon;
+revoke all on function public.set_player_profile(text, text, text, text, boolean, text, text, text, text)
+  from public, anon;
 revoke all on function public.get_public_player_profile(uuid) from public;
 revoke all on function public.search_public_player_profiles(text, integer) from public, anon;
+revoke all on function public.get_my_friends() from public, anon;
+revoke all on function public.send_friend_request(uuid) from public, anon;
+revoke all on function public.respond_friend_request(uuid, boolean) from public, anon;
+revoke all on function public.cancel_friend_request(uuid) from public, anon;
+revoke all on function public.remove_friend(uuid) from public, anon;
 revoke all on function public.heartbeat_player() from public, anon;
 revoke all on function public.get_shop_items() from public;
 revoke all on function public.get_orb_packages() from public;
@@ -1315,9 +1526,15 @@ revoke all on function public.grant_paid_orbs(uuid, bigint, text) from public, a
 grant execute on function public.get_my_player_data() to authenticated;
 grant execute on function public.save_player_snapshot(jsonb) to authenticated;
 grant execute on function public.get_achievements() to authenticated;
-grant execute on function public.set_player_profile(text, text, text, text, boolean, text, text) to authenticated;
+grant execute on function public.set_player_profile(text, text, text, text, boolean, text, text, text, text)
+  to authenticated;
 grant execute on function public.get_public_player_profile(uuid) to anon, authenticated;
 grant execute on function public.search_public_player_profiles(text, integer) to authenticated;
+grant execute on function public.get_my_friends() to authenticated;
+grant execute on function public.send_friend_request(uuid) to authenticated;
+grant execute on function public.respond_friend_request(uuid, boolean) to authenticated;
+grant execute on function public.cancel_friend_request(uuid) to authenticated;
+grant execute on function public.remove_friend(uuid) to authenticated;
 grant execute on function public.heartbeat_player() to authenticated;
 grant execute on function public.get_shop_items() to anon, authenticated;
 grant execute on function public.get_orb_packages() to anon, authenticated;

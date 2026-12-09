@@ -2,6 +2,7 @@
 // menu button hitboxes never overlap or leave the screen.
 "use strict";
 const fs = require("fs");
+const ctxCalls = {};
 
 function makeCtx() {
   const grad = { addColorStop() {} };
@@ -14,6 +15,9 @@ function makeCtx() {
       if (p === "getImageData") return () => ({ data: new Uint8ClampedArray(4) });
       if (p === "canvas") return t.canvas;
       if (p in t) return t[p];
+      if (p === "moveTo" || p === "lineTo" || p === "arc") {
+        return () => { ctxCalls[p] = (ctxCalls[p] || 0) + 1; };
+      }
       return () => {};
     },
     set(t, p, v) { t[p] = v; return true; },
@@ -141,7 +145,9 @@ const hook = `
   setOAuthClient(client) { supabaseClient = client; },
   setAuthUser(user) { authUser = user; },
   signInWithGoogle() { return signInWithGoogle(); },
-  signInWithPasskey() { return signInWithPasskey(); },
+  signInWithPasskey(token) { return signInWithPasskey(token); },
+  openPasskeyAuth() { openPasskeyAuth(); },
+  openEmailAuth(mode) { openEmailAuth(mode); },
   setDiscordActivity(value) { window.location.search = value ? "?frame_id=test" : ""; },
   setMenuSelection(value) { menuSel = value; },
   accountMenuActions() { return accountMenuActions(); },
@@ -150,6 +156,31 @@ const hook = `
   gameplayZoom() { return landscapeGameplayZoom(); },
   isCoarsePointer() { return coarsePointer; },
   startLevel(index) { startLevel(index); },
+  drawCosmeticTest(style) {
+    gameState = "playing";
+    P.x = 100;
+    P.y = 100;
+    P.isShip = style === "kunai";
+    P.dead = false;
+    P.rot = 0;
+    P.sizeScale = 1;
+    cameraX = 0;
+    playerShipData = style === "kunai" ? { style: "kunai", color: "#c7e4ff" } : null;
+    playerTrailData = style === "shuriken" ? { style: "shuriken", color: "#a66bff" } : null;
+    trail = Array.from({ length: 6 }, (_, index) => ({
+      x: 90 - index * 10,
+      y: 120,
+      life: 0.9 - index * 0.1,
+      rot: 0,
+      ship: style === "kunai",
+    }));
+    const before = { ...ctxCalls };
+    drawPlayer();
+    return {
+      arcs: (ctxCalls.arc || 0) - (before.arc || 0),
+      lines: (ctxCalls.lineTo || 0) - (before.lineTo || 0),
+    };
+  },
   setMenuPointer(point) { menuPointer = point; },
   pointerOver(x, y, w, h) { return isMenuPointerOver(x, y, w, h); },
   captureReplayTest({ practice, editor, jump, accelerate, brake }) {
@@ -187,14 +218,16 @@ if (!G.builtLevelNames().includes("Demonic-Saw")) {
 
 const googleOAuthCalls = [];
 let passkeySignInCalls = 0;
+let passkeyCaptchaToken = "";
 G.setOAuthClient({
   auth: {
     signInWithOAuth(options) {
       googleOAuthCalls.push(options);
       return Promise.resolve({ error: null });
     },
-    async signInWithPasskey() {
+    async signInWithPasskey(credentials) {
       passkeySignInCalls += 1;
+      passkeyCaptchaToken = credentials.options.captchaToken;
       return { error: null };
     },
   },
@@ -210,12 +243,50 @@ if (
 } else {
   console.log("ok Google sign-in starts Supabase OAuth with the current origin");
 }
-G.signInWithPasskey();
-if (passkeySignInCalls !== 1) {
-  console.log("FAIL passkey sign-in does not call Supabase Auth");
+G.signInWithPasskey("test-captcha-token");
+if (passkeySignInCalls !== 1 || passkeyCaptchaToken !== "test-captcha-token") {
+  console.log("FAIL passkey sign-in does not pass hCaptcha to Supabase Auth");
   process.exitCode = 1;
 } else {
-  console.log("ok passkey sign-in uses Supabase Auth");
+  console.log("ok passkey sign-in passes hCaptcha to Supabase Auth");
+}
+let passkeyCaptchaOptions = null;
+windowStub.GD_SUPABASE_CONFIG = { captchaSiteKey: "test-site-key" };
+windowStub.hcaptcha = {
+  render(_container, options) {
+    passkeyCaptchaOptions = options;
+    return 7;
+  },
+  reset() {},
+};
+G.openPasskeyAuth();
+if (
+  !elements["auth-email"].hidden ||
+  !elements["auth-password"].hidden ||
+  elements["auth-email"].required ||
+  elements["auth-password"].required ||
+  !passkeyCaptchaOptions
+) {
+  console.log("FAIL passkey sign-in does not show CAPTCHA-only prompt");
+  process.exitCode = 1;
+} else {
+  passkeyCaptchaOptions.callback("verified-test-token");
+  if (elements["auth-submit"].disabled) {
+    console.log("FAIL successful CAPTCHA does not enable passkey continuation");
+    process.exitCode = 1;
+  } else {
+    console.log("ok passkey sign-in requires an hCaptcha challenge");
+  }
+}
+G.openEmailAuth("signin");
+if (
+  elements["auth-email"].hidden ||
+  elements["auth-password"].hidden ||
+  !elements["auth-email"].required ||
+  !elements["auth-password"].required
+) {
+  console.log("FAIL email sign-in fields were not restored after passkey prompt");
+  process.exitCode = 1;
 }
 
 G.setDiscordActivity(true);
@@ -438,6 +509,17 @@ if (G.gameState !== "playing") {
 } else {
   console.log("ok built-in levels remain accessible without completing earlier levels");
 }
+
+const kunaiDraw = G.drawCosmeticTest("kunai");
+if (kunaiDraw.arcs < 1 || kunaiDraw.lines < 6) {
+  failures++;
+  console.log("FAIL Kunai ship cosmetic renders its blade and handle");
+} else console.log("ok Kunai ship cosmetic renders its blade and handle");
+const shurikenDraw = G.drawCosmeticTest("shuriken");
+if (shurikenDraw.lines < 14) {
+  failures++;
+  console.log("FAIL Shuriken trail cosmetic renders spinning trail shapes");
+} else console.log("ok Shuriken trail cosmetic renders spinning trail shapes");
 
 console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

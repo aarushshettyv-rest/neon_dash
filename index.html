@@ -22,7 +22,7 @@
       <h2 id="auth-title">Sign in</h2>
       <label id="auth-identifier-label" for="auth-email">Email</label>
       <input id="auth-email" name="email" type="email" autocomplete="email" required>
-      <label for="auth-password">Password</label>
+      <label id="auth-password-label" for="auth-password">Password</label>
       <input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="6" required>
       <p id="auth-hint" class="auth-hint"></p>
       <div id="auth-captcha" class="auth-captcha" aria-label="hCaptcha verification"></div>
@@ -44,6 +44,7 @@
       </header>
       <nav class="community-tabs" aria-label="Player hub">
         <button type="button" data-community-page="profile">Profiles</button>
+        <button type="button" data-community-page="friends">Friends</button>
         <button type="button" data-community-page="achievements">Achievements</button>
         <button type="button" data-community-page="shop">Orb shop</button>
         <button type="button" data-community-page="levels">Hosted levels</button>
@@ -76,7 +77,7 @@
   <script src="supabase-config.js?v=10"></script>
   <script src="replay-format.js?v=1"></script>
   <script src="demonic-saw.js?v=1"></script>
-  <script src="community.js?v=3"></script>
-  <script src="game.js?v=27"></script>
+  <script src="community.js?v=6"></script>
+  <script src="game.js?v=31"></script>
 </body>
 </html>

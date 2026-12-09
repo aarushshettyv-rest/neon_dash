@@ -134,11 +134,43 @@
         profile.gradient && profile.gradient.from
           ? `${profile.gradient.from} → ${profile.gradient.to}`
           : "none"
-      }`
+      } · Ship: ${
+        profile.ship && profile.ship.style ? profile.ship.style : "default"
+      } · Trail: ${profile.trail && profile.trail.style ? profile.trail.style : "default"}`
     );
     badgeList(card, profile.badges);
     addSocialLink(card, profile.social_url);
     return card;
+  }
+
+  function addFriendButton(parent, userId, friendshipData) {
+    const user = getUser();
+    if (!user || !userId || user.id === userId) return;
+    const friends = friendshipData || {};
+    if ((friends.friends || []).some((entry) => entry.user_id === userId)) {
+      button(parent, "Friends", null, true);
+      return;
+    }
+    const incoming = (friends.incoming || []).some((entry) => entry.user_id === userId);
+    if ((friends.outgoing || []).some((entry) => entry.user_id === userId)) {
+      button(parent, "Request sent", null, true);
+      return;
+    }
+    button(parent, incoming ? "Accept friend request" : "Add friend", async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        if (incoming) {
+          await rpc("respond_friend_request", { p_requester_id: userId, p_accept: true });
+        } else {
+          await rpc("send_friend_request", { p_recipient_id: userId });
+        }
+        await renderPage(incoming ? "friends" : currentPage);
+        setStatus(incoming ? "Friend request accepted." : "Friend request sent.");
+      } catch (error) {
+        setStatus(error.message);
+        event.currentTarget.disabled = false;
+      }
+    });
   }
 
   function addField(parent, labelText, type, value, maxLength) {
@@ -221,6 +253,16 @@
     effects.unshift({ value: "", label: "No effect" });
     const gradient = addSelect(form, "Owned skin gradient", gradients, profile.gradient_item || "");
     const effect = addSelect(form, "Owned profile effect", effects, profile.effect_item || "");
+    const ships = ownedItems
+      .filter((item) => item.item_type === "ship")
+      .map((item) => ({ value: item.item_id, label: item.title }));
+    ships.unshift({ value: "", label: "Default ship" });
+    const trails = ownedItems
+      .filter((item) => item.item_type === "trail")
+      .map((item) => ({ value: item.item_id, label: item.title }));
+    trails.unshift({ value: "", label: "Default trail" });
+    const ship = addSelect(form, "Owned ship", ships, profile.ship_item || "");
+    const trail = addSelect(form, "Owned trail", trails, profile.trail_item || "");
     const saveButton = button(form, "Save profile");
     saveButton.type = "submit";
     form.addEventListener("submit", async (event) => {
@@ -235,6 +277,8 @@
           p_is_public: isPublic.checked,
           p_gradient_item: gradient.value || null,
           p_effect_item: effect.value || null,
+          p_ship_item: ship.value || null,
+          p_trail_item: trail.value || null,
         });
         applyProfile(updated.profile, allItems);
         await renderOwnProfile(request, "Profile saved.");
@@ -244,7 +288,6 @@
         saveButton.disabled = false;
       }
     });
-
     const invites = node(content, "section", undefined, "community-invites");
     node(invites, "h3", "Invite friends");
     node(invites, "p", "Share Neon Dash or invite someone to view your public profile.");
@@ -293,10 +336,13 @@
       results.replaceChildren();
       setStatus("Searching public profiles…");
       try {
-        const players = await rpc("search_public_player_profiles", {
-          p_query: query.value.trim(),
-          p_limit: 20,
-        });
+        const [players, friendships] = await Promise.all([
+          rpc("search_public_player_profiles", {
+            p_query: query.value.trim(),
+            p_limit: 20,
+          }),
+          rpc("get_my_friends"),
+        ]);
         if (request !== requestId) return;
         if (!players.length) node(results, "p", "No public players found.");
         players.forEach((player) => {
@@ -325,6 +371,7 @@
               setStatus(error.message);
             }
           });
+          addFriendButton(row, player.user_id, friendships);
         });
         setStatus(`${players.length} public profile(s).`);
       } catch (error) {
@@ -336,6 +383,88 @@
     setStatus(notice || "");
   }
 
+  async function renderFriends(request) {
+    content.replaceChildren();
+    if (!authNotice("Sign in to manage your friends.")) return;
+    setStatus("Loading friends…");
+    const data = await rpc("get_my_friends");
+    if (request !== requestId) return;
+    const sections = [
+      { key: "incoming", title: "Friend requests", empty: "No incoming requests." },
+      { key: "outgoing", title: "Sent requests", empty: "No pending sent requests." },
+      { key: "friends", title: "Your friends", empty: "You haven't added any friends yet." },
+    ];
+    for (const section of sections) {
+      node(content, "h3", section.title);
+      const entries = Array.isArray(data[section.key]) ? data[section.key] : [];
+      if (!entries.length) node(content, "p", section.empty);
+      entries.forEach((entry) => {
+        const row = node(content, "article", undefined, "community-card-row");
+        const presence =
+          section.key === "friends" ? (entry.online ? " · Online" : " · Offline") : "";
+        node(row, "strong", `${entry.username || "Player"}${presence}`);
+        if (section.key === "incoming") {
+          button(row, "Accept", async (event) => {
+            event.currentTarget.disabled = true;
+            try {
+              await rpc("respond_friend_request", {
+                p_requester_id: entry.user_id,
+                p_accept: true,
+              });
+              await renderPage("friends");
+              setStatus("Friend request accepted.");
+            } catch (error) {
+              setStatus(error.message);
+              event.currentTarget.disabled = false;
+            }
+          });
+          button(row, "Decline", async (event) => {
+            event.currentTarget.disabled = true;
+            try {
+              await rpc("respond_friend_request", {
+                p_requester_id: entry.user_id,
+                p_accept: false,
+              });
+              await renderPage("friends");
+              setStatus("Friend request declined.");
+            } catch (error) {
+              setStatus(error.message);
+              event.currentTarget.disabled = false;
+            }
+          });
+        } else if (section.key === "outgoing") {
+          button(row, "Cancel request", async (event) => {
+            event.currentTarget.disabled = true;
+            try {
+              await rpc("cancel_friend_request", { p_recipient_id: entry.user_id });
+              await renderPage("friends");
+              setStatus("Friend request canceled.");
+            } catch (error) {
+              setStatus(error.message);
+              event.currentTarget.disabled = false;
+            }
+          });
+        } else {
+          button(row, "Remove friend", async (event) => {
+            if (!window.confirm(`Remove ${entry.username || "this player"} from your friends?`)) {
+              return;
+            }
+            event.currentTarget.disabled = true;
+            try {
+              await rpc("remove_friend", { p_friend_id: entry.user_id });
+              await renderPage("friends");
+              setStatus("Friend removed.");
+            } catch (error) {
+              setStatus(error.message);
+              event.currentTarget.disabled = false;
+            }
+          });
+        }
+      });
+    }
+    setStatus("");
+  }
+
   async function renderPublicProfile(request, userId) {
     content.replaceChildren();
     setStatus("Loading shared profile…");
@@ -345,6 +474,11 @@
       node(content, "p", "This profile is private or no longer available.");
     } else {
       profileCard(content, profile);
+      if (getUser() && profile.user_id !== getUser().id) {
+        const friendships = await rpc("get_my_friends");
+        if (request !== requestId) return;
+        addFriendButton(content, profile.user_id, friendships);
+      }
     }
     button(content, "Browse player profiles", () => renderPage("profile"));
     setStatus("");
@@ -400,12 +534,26 @@
         preview.style.background = `linear-gradient(135deg, ${from}, ${to})`;
         preview.classList.add("community-item-preview-gradient");
       } else {
-        const color = /^#[0-9a-f]{6}$/i.test(itemData.color || "") ? itemData.color : "#44ddff";
+        const color =
+          itemData.style === "kunai" || itemData.style === "shuriken"
+            ? "#ff643d"
+            : /^#[0-9a-f]{6}$/i.test(itemData.color || "")
+              ? itemData.color
+              : "#44ddff";
         preview.style.setProperty("--item-color", color);
         preview.classList.add("community-item-preview-effect");
-        node(preview, "span", itemData.style === "spark" ? "✦" : "●");
+        const previewGlyphs = { spark: "✦", pulse: "●", kunai: "🗡", shuriken: "✥" };
+        if (item.item_type === "ship") preview.classList.add("community-item-preview-ship");
+        if (item.item_type === "trail") preview.classList.add("community-item-preview-trail");
+        node(preview, "span", previewGlyphs[itemData.style] || "●");
       }
-      node(row, "small", item.item_type === "gradient" ? "SKIN GRADIENT" : "PROFILE EFFECT");
+      const itemLabels = {
+        gradient: "SKIN GRADIENT",
+        effect: "PROFILE EFFECT",
+        ship: "SHIP SKIN",
+        trail: "PLAYER TRAIL",
+      };
+      node(row, "small", itemLabels[item.item_type] || "COSMETIC");
       node(row, "h3", item.title);
       node(row, "span", `${item.price} orbs`, "community-shop-price");
       const owned = (player.owned || []).includes(item.item_id);
@@ -797,6 +945,7 @@
     try {
       if (page === "profile" && profileId) await renderPublicProfile(thisRequest, profileId);
       else if (page === "profile") await renderOwnProfile(thisRequest);
+      else if (page === "friends") await renderFriends(thisRequest);
       else if (page === "achievements") await renderAchievements(thisRequest);
       else if (page === "shop") await renderShop(thisRequest);
       else if (page === "levels") await renderLevels(thisRequest);
