@@ -146,6 +146,207 @@ let supabaseClient = null;
 let authUser = null;
 let cloudSaveTimer = null;
 let accountMessage = "Supabase is not configured";
+let raceChannel = null;
+let raceRoomCode = "";
+let raceIsHost = false;
+let raceMode = false;
+let raceHostId = "";
+let raceLevelIndex = 0;
+let raceStartAtMs = 0;
+let raceStartedAtMs = 0;
+let raceLastStateAtMs = 0;
+let raceWinnerId = "";
+let raceWinnerName = "";
+let raceHostMissing = false;
+let racePreviousPracticeMode = false;
+let racePracticeModeCaptured = false;
+const racePlayers = new Map();
+const RACE_BOT_NAMES = ["Nova", "Byte", "Pulse"];
+const RACE_BOT_DIFFICULTIES = { easy: 1.35, normal: 1.08, hard: 0.9 };
+const RACE_BOT_STEP_MS = 1000 / 60;
+let raceBots = [];
+let raceBotStartAtMs = 0;
+let raceRoomBotCount = 1;
+let raceRoomBotDifficulty = "normal";
+const RACE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const RACE_SLOW_TIME_SCALE = 0.65;
+let raceEnemySlowUntilMs = 0;
+const racePowerCooldowns = new Map();
+const racePowerPending = new Set();
+let racePowerMessage = "";
+let racePowerMessageUntilMs = 0;
+let racePowerFx = null;
+const RACE_POWER_DEFINITIONS = [
+  {
+    cosmeticId: "ship_kunai",
+    id: "kunai_throw",
+    name: "Kunai Throw",
+    category: "ship",
+    effect: "kunai",
+    key: "KeyQ",
+    keyLabel: "Q",
+    color: "#ff643d",
+    cooldownMs: 10000,
+    slowDurationMs: 2400,
+    effectDurationMs: 420,
+  },
+  {
+    cosmeticId: "trail_shuriken",
+    id: "shuriken_barrage",
+    name: "Shuriken Storm",
+    category: "trail",
+    effect: "shuriken",
+    key: "KeyE",
+    keyLabel: "E",
+    color: "#ff643d",
+    cooldownMs: 7000,
+    slowDurationMs: 1700,
+    effectDurationMs: 560,
+  },
+  {
+    cosmeticId: "gradient_toxic_bloom",
+    id: "toxic_bloom",
+    name: "Toxic Bloom",
+    category: "gradient",
+    effect: "toxic",
+    key: "KeyT",
+    keyLabel: "T",
+    color: "#9cff57",
+    cooldownMs: 14000,
+    slowDurationMs: 3200,
+    effectDurationMs: 1100,
+  },
+  {
+    cosmeticId: "gradient_aurora",
+    id: "aurora_flash",
+    name: "Aurora Flash",
+    category: "gradient",
+    effect: "aurora",
+    key: "KeyT",
+    keyLabel: "T",
+    color: "#6bf5ff",
+    cooldownMs: 11000,
+    slowDurationMs: 2500,
+    effectDurationMs: 900,
+  },
+  {
+    cosmeticId: "gradient_sunset",
+    id: "sunset_flare",
+    name: "Sunset Flare",
+    category: "gradient",
+    effect: "flare",
+    key: "KeyT",
+    keyLabel: "T",
+    color: "#ff914d",
+    cooldownMs: 12000,
+    slowDurationMs: 2400,
+    effectDurationMs: 950,
+  },
+  {
+    cosmeticId: "gradient_deep_space",
+    id: "gravity_well",
+    name: "Gravity Well",
+    category: "gradient",
+    effect: "gravity",
+    key: "KeyT",
+    keyLabel: "T",
+    color: "#9b6bff",
+    cooldownMs: 15000,
+    slowDurationMs: 3400,
+    effectDurationMs: 1200,
+  },
+  {
+    cosmeticId: "gradient_candy_neon",
+    id: "candy_rush",
+    name: "Candy Rush",
+    category: "gradient",
+    effect: "candy",
+    key: "KeyT",
+    keyLabel: "T",
+    color: "#ff70cf",
+    cooldownMs: 9000,
+    slowDurationMs: 1900,
+    effectDurationMs: 800,
+  },
+  {
+    cosmeticId: "effect_pulse",
+    id: "pulse_wave",
+    name: "Pulse Wave",
+    category: "effect",
+    effect: "pulse",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#44ddff",
+    cooldownMs: 8000,
+    slowDurationMs: 1800,
+    effectDurationMs: 700,
+  },
+  {
+    cosmeticId: "effect_crimson_pulse",
+    id: "crimson_shockwave",
+    name: "Crimson Shockwave",
+    category: "effect",
+    effect: "pulse",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#ff4f6d",
+    cooldownMs: 10000,
+    slowDurationMs: 2600,
+    effectDurationMs: 850,
+  },
+  {
+    cosmeticId: "effect_spark",
+    id: "spark_burst",
+    name: "Spark Burst",
+    category: "effect",
+    effect: "spark",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#ffd43b",
+    cooldownMs: 7500,
+    slowDurationMs: 1700,
+    effectDurationMs: 700,
+  },
+  {
+    cosmeticId: "effect_violet_spark",
+    id: "violet_comet",
+    name: "Violet Comet",
+    category: "effect",
+    effect: "comet",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#b58aff",
+    cooldownMs: 10500,
+    slowDurationMs: 2300,
+    effectDurationMs: 850,
+  },
+  {
+    cosmeticId: "effect_mint_spark",
+    id: "mint_burst",
+    name: "Mint Burst",
+    category: "effect",
+    effect: "spark",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#62ffd2",
+    cooldownMs: 8500,
+    slowDurationMs: 2000,
+    effectDurationMs: 750,
+  },
+  {
+    cosmeticId: "effect_power_surge",
+    id: "power_surge",
+    name: "Power Surge",
+    category: "effect",
+    effect: "surge",
+    key: "KeyG",
+    keyLabel: "G",
+    color: "#ff8b38",
+    cooldownMs: 12000,
+    slowDurationMs: 2600,
+    effectDurationMs: 950,
+  },
+];
 
 function apiUrl(path) {
   const config = window.GD_SUPABASE_CONFIG;
@@ -298,6 +499,1360 @@ function save() {
 
 function showAccountMessage(message) {
   accountMessage = message;
+}
+
+function raceElement(id) {
+  return document.getElementById(id);
+}
+
+function setRaceStatus(message) {
+  const status = raceElement("race-status");
+  if (status) status.textContent = message;
+}
+
+function racePlayerName() {
+  const metadata = authUser && authUser.user_metadata;
+  const name = metadata && (metadata.display_name || metadata.name);
+  return String(name || playerName || "Player").slice(0, 24);
+}
+
+function raceLocalPlayerId() {
+  return authUser && authUser.id ? authUser.id : "local-race-player";
+}
+
+function normalizeRaceBotSettings(count, difficulty) {
+  const botCount = Number(count);
+  if (
+    !Number.isInteger(botCount) ||
+    botCount < 0 ||
+    botCount > RACE_BOT_NAMES.length ||
+    !Object.prototype.hasOwnProperty.call(RACE_BOT_DIFFICULTIES, difficulty)
+  ) return null;
+  return { count: botCount, difficulty };
+}
+
+function selectedRaceBotSettings() {
+  const count = raceElement("race-bot-count");
+  const difficulty = raceElement("race-bot-difficulty");
+  return normalizeRaceBotSettings(
+    count && count.value !== "" ? count.value : raceRoomBotCount,
+    difficulty && difficulty.value ? difficulty.value : raceRoomBotDifficulty
+  );
+}
+
+function createRaceBots(settings, startAtMs) {
+  raceBotStartAtMs = settings.count ? startAtMs : 0;
+  const difficultyFactor = RACE_BOT_DIFFICULTIES[settings.difficulty];
+  raceBots = RACE_BOT_NAMES.slice(0, settings.count).map((name, index) => ({
+    userId: `race-bot-${index + 1}`,
+    name,
+    isBot: true,
+    x: 250 - PS * (index + 1),
+    y: groundY - PS,
+    vy: 0,
+    baseSpeed: BASE_SPEED,
+    speed: BASE_SPEED * Math.min(1.02, Math.max(1, 1 / (difficultyFactor * (1 + index * 0.12)))),
+    paceScale: Math.min(1.02, Math.max(1, 1 / (difficultyFactor * (1 + index * 0.12)))),
+    gravityScale: 1,
+    sizeScale: 1,
+    isShip: false,
+    grounded: true,
+    progress: 0,
+    done: false,
+    dead: false,
+    penaltyMs: 0,
+    deaths: 0,
+    jumps: 0,
+    airJumpCooldown: 0,
+    nextJumpScale: 0,
+    lastJumpX: 0,
+    lastJumpTargetX: 0,
+    collisions: [],
+    respawnFrames: 0,
+    slowFrames: 0,
+    lastSafeX: 250 - PS * (index + 1),
+    lastUpdateMs: startAtMs,
+    hitObstacles: new Set(),
+    finishFactor: RACE_BOT_DIFFICULTIES[settings.difficulty] * (1 + index * 0.12),
+  }));
+}
+
+function raceBotSize(bot) {
+  return PS * bot.sizeScale;
+}
+
+function raceBotJumpScale(bot, obstacle) {
+  let scale = Math.min(1.35, Math.max(1.12, BASE_SPEED / bot.speed * 1.1));
+  if (
+    obstacle &&
+    obstacle.type === "gap" &&
+    obstacle.w >= 160 &&
+    !levelData.obs.some((o) => o.type === "orb" && o.x >= obstacle.x && o.x <= obstacle.x + 90)
+  ) {
+    scale = Math.max(scale, 1.2);
+  }
+  return scale;
+}
+
+function raceBotSelectJump(bot, obstacle) {
+  bot.lastJumpX = Math.round(bot.x);
+  bot.lastJumpTargetX = Math.round(obstacle.x);
+  bot.nextJumpScale = raceBotJumpScale(bot, obstacle);
+  return true;
+}
+
+function raceBotGapAt(wx) {
+  if (!levelData) return null;
+  for (const o of levelData.obs) {
+    if (o.type === "gap" && wx > o.x && wx < o.x + o.w) return o;
+  }
+  return null;
+}
+
+function raceBotOverlapsGround(bot, wx) {
+  return !raceBotGapAt(wx);
+}
+
+function raceBotJumpLead(bot, obstacle) {
+  const size = raceBotSize(bot);
+  const jumpScale = raceBotJumpScale(bot, obstacle);
+  const airtimeDistance = (2 * Math.abs(JUMP_VEL) * jumpScale / (GRAVITY * bot.gravityScale)) * bot.speed;
+  if (obstacle.type === "gap") {
+    const orb = levelData.obs.find(
+      (o) => o.type === "orb" && o.x >= obstacle.x && o.x <= obstacle.x + 90
+    );
+    if (orb) {
+      return Math.max(0, bot.speed * 20 - (orb.x - obstacle.x) - size);
+    }
+    return Math.max(0, airtimeDistance - obstacle.w - size / 2 - 20);
+  }
+  return Math.min(bot.speed * 12, Math.max(bot.speed * 8, airtimeDistance * 0.28));
+}
+
+function raceBotShouldJump(bot) {
+  if (!bot.grounded || bot.isShip || !levelData) return false;
+  const size = raceBotSize(bot);
+  const threats = levelData.obs
+    .filter((o) => {
+      if (o.type !== "gap" && o.type !== "spike" && o.type !== "block" && o.type !== "saw" && o.type !== "mover") {
+        return false;
+      }
+      const width = o.type === "gap" ? o.w : o.type === "block" || o.type === "mover" ? o.w : o.type === "saw" ? (o.r || 18) * 2 : SPIKE_W;
+      const distance = o.x - (bot.x + size);
+      if (distance < -width || distance > bot.speed * 24) return false;
+      if (o.type === "spike") {
+        const surfaceY = o.surfY || groundY;
+        if (surfaceY < bot.y + size - 2 || surfaceY > bot.y + size + 8) return false;
+      } else if (o.type === "block" || o.type === "mover") {
+        const top = o.type === "mover" ? o.y : o.y;
+        const height = o.h;
+        if (bot.y + size <= top + 2 || bot.y >= top + height - 2) return false;
+      } else if (o.type === "saw") {
+        if (groundY - (o.y + (o.r || 18)) > size * 2) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.x - b.x);
+  const next = threats[0];
+  if (!next) return false;
+  const gap = threats.find((o) => o.type === "gap");
+  if (gap) {
+    const gapDistance = gap.x - (bot.x + size);
+    if (gapDistance <= raceBotJumpLead(bot, gap)) {
+      return raceBotSelectJump(bot, gap);
+    }
+  }
+  const distance = next.x - (bot.x + size);
+  if (distance > raceBotJumpLead(bot, next)) return false;
+  return raceBotSelectJump(bot, next);
+}
+
+function raceBotShipTargetY(bot) {
+  const probeX = bot.x + bot.speed * 3 + raceBotSize(bot) / 2;
+  const walls = levelData.obs
+    .filter((o) =>
+      o.type === "block" &&
+      o.x <= probeX + 8 &&
+      o.x + o.w >= probeX - 8
+    );
+  const wallX = walls.length ? Math.min(...walls.map((o) => o.x)) : null;
+  if (wallX !== null) {
+    const gate = levelData.obs.filter(
+      (o) => o.type === "block" && Math.abs(o.x - wallX) < 2
+    );
+    const topEnd = Math.max(
+      CEIL_Y,
+      ...gate.filter((o) => o.y <= (CEIL_Y + groundY) / 2).map((o) => o.y + o.h)
+    );
+    const bottomStart = Math.min(
+      groundY,
+      ...gate.filter((o) => o.y > (CEIL_Y + groundY) / 2).map((o) => o.y)
+    );
+    if (bottomStart - topEnd > raceBotSize(bot) + 10) {
+      return (topEnd + bottomStart) / 2;
+    }
+  }
+  return (CEIL_Y + groundY) / 2;
+}
+
+function raceBotActivateObjects(bot) {
+  const size = raceBotSize(bot);
+  for (let i = 0; i < levelData.obs.length; i++) {
+    const o = levelData.obs[i];
+    if (Math.abs(o.x - bot.x) > size + 30) continue;
+    if (o.type === "speedP" && !bot.hitObstacles.has(i)) {
+      bot.baseSpeed = SPEEDS[o.spd] || BASE_SPEED;
+      bot.speed = Math.max(5.8, bot.baseSpeed * (bot.isShip ? 1 : bot.paceScale));
+      bot.hitObstacles.add(i);
+    } else if (o.type === "shipP" && !bot.isShip && !bot.hitObstacles.has(i)) {
+      bot.isShip = true;
+      bot.speed = bot.baseSpeed;
+      bot.vy = -6.6;
+      bot.grounded = false;
+      bot.hitObstacles.add(i);
+    } else if (o.type === "cubeP" && bot.isShip && !bot.hitObstacles.has(i)) {
+      bot.isShip = false;
+      bot.speed = Math.max(5.8, bot.baseSpeed * bot.paceScale);
+      bot.grounded = false;
+      bot.vy = Math.min(bot.vy, 2);
+      bot.hitObstacles.add(i);
+    } else if (
+      (o.type === "lowGravP" || o.type === "highGravP" || o.type === "sizeSmallP" ||
+        o.type === "sizeBigP" || o.type === "bounceP" || o.type === "doubleJumpP") &&
+      !bot.hitObstacles.has(i)
+    ) {
+      if (o.type === "lowGravP") bot.gravityScale = 0.55;
+      else if (o.type === "highGravP") bot.gravityScale = 1.65;
+      else if (o.type === "sizeSmallP") bot.sizeScale = 0.65;
+      else if (o.type === "sizeBigP") bot.sizeScale = 1.3;
+      else if (o.type === "bounceP") {
+        bot.vy = bot.isShip ? -6.6 : -17.5;
+        bot.grounded = false;
+      }
+      bot.hitObstacles.add(i);
+    } else if (o.type === "pad" && !bot.hitObstacles.has(i)) {
+      if (bot.x + size > o.x && bot.x < o.x + 40 && bot.y + size >= groundY - 16) {
+        bot.vy = PAD_JUMP;
+        bot.grounded = false;
+        bot.hitObstacles.add(i);
+      }
+    } else if (o.type === "orb" && !bot.hitObstacles.has(i)) {
+      if (
+        bot.x + size > o.x - 22 &&
+        bot.x < o.x + 22 &&
+        bot.y + size > o.y - 22 &&
+        bot.y < o.y + 22
+      ) {
+        bot.vy = ORB_JUMP;
+        bot.grounded = false;
+        bot.hitObstacles.add(i);
+      }
+    }
+  }
+}
+
+function raceBotCollides(bot, timeMs) {
+  const size = raceBotSize(bot);
+  const shrink = COL_SHRINK;
+  const points = [
+    [bot.x + shrink, bot.y + shrink],
+    [bot.x + size - shrink, bot.y + shrink],
+    [bot.x + shrink, bot.y + size - shrink],
+    [bot.x + size - shrink, bot.y + size - shrink],
+    [bot.x + size / 2, bot.y + size / 2],
+  ];
+  for (const o of levelData.obs) {
+    if (o.type === "spike" || o.type === "spikeD") {
+      const surfaceY = o.type === "spike" ? o.surfY || groundY : o.surfY || CEIL_Y;
+      const triY = o.type === "spike" ? surfaceY - SPIKE_H : surfaceY + SPIKE_H;
+      if (points.some(([x, y]) =>
+        ptInTri(
+          x, y,
+          o.x, surfaceY,
+          o.x + SPIKE_W, surfaceY,
+          o.x + SPIKE_W / 2, triY
+        )
+      )) return o;
+    } else if (
+      (o.type === "block" || o.type === "plat") &&
+      bot.x + size > o.x &&
+      bot.x < o.x + o.w &&
+      bot.y + size > o.y + 2 &&
+      bot.y < o.y + o.h - 2
+    ) {
+      return o;
+    } else if (o.type === "saw") {
+      const sy = o.y + (o.my ? Math.sin((timeMs / 1000) * (o.ms || 0.5) * Math.PI * 2) * o.my : 0);
+      if (Math.hypot(bot.x + size / 2 - o.x, bot.y + size / 2 - sy) < (o.r || 18) + size * 0.26) {
+        return o;
+      }
+    } else if (o.type === "mover") {
+      const my = o.y + Math.sin((timeMs / 1000) * o.ms) * o.my;
+      if (
+        bot.x + 5 + size - 10 > o.x &&
+        bot.x + 5 < o.x + o.w &&
+        bot.y + 5 + size - 10 > my &&
+        bot.y + 5 < my + o.h
+      ) return o;
+    }
+  }
+  const gap = raceBotGapAt(bot.x + size / 2);
+  return gap && bot.y + size > groundY ? gap : null;
+}
+
+function raceBotWouldCollideSoon(bot, timeMs) {
+  const future = { ...bot, hitObstacles: bot.hitObstacles };
+  for (let frame = 1; frame <= 10; frame++) {
+    future.x += future.speed;
+    future.vy += GRAVITY * future.gravityScale;
+    future.y += future.vy;
+    let landed = false;
+    const size = raceBotSize(future);
+    for (const o of levelData.obs) {
+      if (o.type !== "plat" && o.type !== "block") continue;
+      if (future.x + size <= o.x || future.x >= o.x + o.w) continue;
+      if (
+        future.vy >= 0 &&
+        future.y + size >= o.y &&
+        future.y + size <= o.y + o.h + future.vy + 2
+      ) {
+        future.y = o.y - size;
+        future.vy = 0;
+        landed = true;
+      }
+    }
+    if (raceBotOverlapsGround(future, future.x + size / 2) && future.y + size >= groundY) {
+      future.y = groundY - size;
+      future.vy = 0;
+      landed = true;
+    }
+    const collision = raceBotCollides(future, timeMs + frame * RACE_BOT_STEP_MS);
+    if (collision) return collision;
+    if (landed) return null;
+  }
+  return null;
+}
+
+function stepRaceBot(bot, timeMs) {
+  if (bot.done || bot.respawnFrames > 0 || bot.slowFrames > 0) {
+    if (bot.respawnFrames > 0) bot.respawnFrames--;
+    if (bot.slowFrames > 0) bot.slowFrames--;
+    return;
+  }
+  if (bot.airJumpCooldown > 0) bot.airJumpCooldown--;
+
+  const size = raceBotSize(bot);
+  bot.speed = Math.max(bot.speed, 5.8);
+  bot.x += bot.speed;
+  if (raceBotShouldJump(bot)) {
+    const jumpScale = bot.nextJumpScale || raceBotJumpScale(bot);
+    bot.nextJumpScale = 0;
+    bot.vy = JUMP_VEL * jumpScale;
+    bot.grounded = false;
+    bot.airJumpCooldown = 8;
+    bot.jumps++;
+  } else if (!bot.grounded && !bot.isShip && bot.airJumpCooldown === 0 && bot.vy >= 0) {
+    const imminentCollision = raceBotWouldCollideSoon(bot, timeMs);
+    if (imminentCollision && imminentCollision.type !== "spikeD") {
+      bot.vy = JUMP_VEL * raceBotJumpScale(bot);
+      bot.airJumpCooldown = 8;
+      bot.jumps++;
+    }
+  }
+
+  if (bot.isShip) {
+    const centerY = bot.y + size / 2;
+    const targetY = raceBotShipTargetY(bot);
+    bot.vy += (centerY > targetY ? SHIP_FLY : SHIP_GRAV) * bot.gravityScale;
+    bot.vy = Math.max(-6.6, Math.min(6.6, bot.vy));
+    bot.y += bot.vy;
+    bot.y = Math.max(CEIL_Y + 2, Math.min(groundY - size - 2, bot.y));
+  } else {
+    bot.vy += GRAVITY * bot.gravityScale;
+    bot.y += bot.vy;
+    let onPlatform = false;
+    for (const o of levelData.obs) {
+      if (o.type !== "plat" && o.type !== "block") continue;
+      if (bot.x + size <= o.x || bot.x >= o.x + o.w) continue;
+      if (bot.vy >= 0 && bot.y + size >= o.y && bot.y + size <= o.y + o.h + bot.vy + 2) {
+        bot.y = o.y - size;
+        bot.vy = 0;
+        bot.grounded = true;
+        bot.airJumpCooldown = 0;
+        onPlatform = true;
+      } else if (bot.vy < 0 && bot.y <= o.y + o.h && bot.y >= o.y - 2) {
+        bot.vy = 1;
+        bot.y = o.y + o.h;
+      }
+    }
+    if (raceBotOverlapsGround(bot, bot.x + size / 2) && bot.y + size >= groundY) {
+      bot.y = groundY - size;
+      bot.vy = 0;
+      bot.grounded = true;
+      bot.airJumpCooldown = 0;
+    } else if (!onPlatform) {
+      bot.grounded = false;
+    }
+  }
+
+  raceBotActivateObjects(bot);
+  const collision = raceBotCollides(bot, timeMs);
+  if (collision) {
+    bot.deaths++;
+    bot.collisions.push({
+      type: collision.type,
+      x: Math.round(collision.x),
+      botX: Math.round(bot.x),
+      y: Math.round(bot.y),
+      vy: Math.round(bot.vy * 100) / 100,
+      grounded: bot.grounded,
+      lastJumpX: bot.lastJumpX,
+      lastJumpTargetX: bot.lastJumpTargetX,
+    });
+    if (bot.collisions.length > 6) bot.collisions.shift();
+    bot.penaltyMs += 900;
+    bot.respawnFrames = Math.ceil(900 / RACE_BOT_STEP_MS);
+    bot.x = Math.max(250, bot.x - Math.max(150, bot.speed * 18));
+    bot.y = bot.isShip ? (groundY + CEIL_Y) / 2 - size / 2 : groundY - size;
+    bot.vy = 0;
+    bot.grounded = !bot.isShip;
+    bot.hitObstacles.clear();
+    return;
+  }
+  bot.lastSafeX = bot.x;
+
+  const finish = levelData.obs.find((o) => o.type === "finish");
+  if (finish && bot.x + size > finish.x - 10) {
+    bot.done = true;
+    bot.progress = 100;
+    if (!raceWinnerId) {
+      raceWinnerId = bot.userId;
+      raceWinnerName = bot.name;
+    }
+  } else {
+    const pathLength = Math.max(100, (levelData.len || 1000) - 550);
+    bot.progress = Math.max(0, Math.min(99, ((bot.x - 250) / pathLength) * 100));
+  }
+}
+
+function updateRaceBots(timestamp = Date.now()) {
+  if (!raceMode || !raceBots.length || !raceBotStartAtMs || timestamp < raceBotStartAtMs) return;
+  const lastUpdate = Math.min(...raceBots.map((bot) => bot.lastUpdateMs));
+  const frames = Math.min(10000, Math.floor((timestamp - lastUpdate) / RACE_BOT_STEP_MS));
+  for (let frame = 0; frame < frames; frame++) {
+    const timeMs = lastUpdate + (frame + 1) * RACE_BOT_STEP_MS;
+    for (const bot of raceBots) stepRaceBot(bot, timeMs);
+  }
+  const nextUpdate = lastUpdate + frames * RACE_BOT_STEP_MS;
+  for (const bot of raceBots) {
+    bot.lastUpdateMs = nextUpdate;
+  }
+}
+
+function raceOpponents() {
+  const localUserId = authUser && authUser.id;
+  return [
+    ...Array.from(racePlayers.values()).filter((player) => player.userId !== localUserId),
+    ...raceBots,
+  ];
+}
+
+function createRaceCode() {
+  const bytes = new Uint8Array(6);
+  if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => RACE_CODE_ALPHABET[byte % RACE_CODE_ALPHABET.length]).join("");
+  }
+  return Array.from({ length: 6 }, () =>
+    RACE_CODE_ALPHABET[Math.floor(Math.random() * RACE_CODE_ALPHABET.length)]
+  ).join("");
+}
+
+function updateRacePresence() {
+  if (!raceChannel) return;
+  const state = raceChannel.presenceState();
+  racePlayers.clear();
+  for (const [userId, entries] of Object.entries(state)) {
+    const entry = Array.isArray(entries) ? entries[entries.length - 1] : null;
+    if (!entry || typeof userId !== "string") continue;
+    racePlayers.set(userId, {
+      userId,
+      name: String(entry.name || "Player").slice(0, 24),
+      host: entry.host === true,
+      powerCosmetics: Array.isArray(entry.powerCosmetics)
+        ? entry.powerCosmetics.filter((id) => Boolean(racePowerForCosmetic(id)))
+        : racePowerForCosmetic(entry.powerCosmetic)
+          ? [entry.powerCosmetic]
+          : [],
+    });
+    if (entry.host === true && entry.botCount !== undefined) {
+      const botSettings = normalizeRaceBotSettings(entry.botCount, entry.botDifficulty || "normal");
+      if (botSettings) {
+        raceRoomBotCount = botSettings.count;
+        raceRoomBotDifficulty = botSettings.difficulty;
+      }
+    }
+    if (
+      entry.host === true &&
+      userId !== (authUser && authUser.id) &&
+      Number.isInteger(entry.levelIndex) &&
+      entry.levelIndex >= 0 &&
+      entry.levelIndex < levels.length
+    ) {
+      raceHostId = userId;
+      raceLevelIndex = entry.levelIndex;
+    }
+  }
+  raceHostMissing = Boolean(raceHostId && !raceIsHost && !racePlayers.has(raceHostId));
+  renderRacePlayers();
+}
+
+function renderRacePlayers() {
+  const list = raceElement("race-players");
+  if (!list) return;
+  list.replaceChildren();
+  for (const [userId, player] of racePlayers) {
+    const item = document.createElement("li");
+    const powerNames = player.powerCosmetics
+      .map((id) => racePowerForCosmetic(id))
+      .filter(Boolean)
+      .map((definition) => definition.name);
+    const power = powerNames.length ? ` · ${powerNames.join(", ")}` : "";
+    item.textContent = `${player.name}${player.host ? " (host)" : ""}${userId === (authUser && authUser.id) ? " (you)" : ""}${power}`;
+    list.appendChild(item);
+  }
+  for (let index = 0; index < raceRoomBotCount; index++) {
+    const item = document.createElement("li");
+    item.textContent = `${RACE_BOT_NAMES[index]} (CPU · ${raceRoomBotDifficulty})`;
+    list.appendChild(item);
+  }
+  const start = raceElement("race-start");
+  if (start) {
+    start.hidden = !raceIsHost;
+    start.disabled = racePlayers.size < 2 && raceRoomBotCount < 1;
+  }
+  const waiting = raceElement("race-waiting");
+  if (waiting) {
+    waiting.textContent = raceHostMissing
+      ? "The host disconnected. Leave and create a new room."
+      : raceIsHost
+      ? racePlayers.size < 2
+        ? raceRoomBotCount
+          ? `Ready to race with ${raceRoomBotCount} CPU opponent${raceRoomBotCount === 1 ? "" : "s"}, or wait for online players.`
+          : "Share the code and wait for at least one other player."
+        : "Everyone is ready. Start when your opponent is ready."
+      : `Waiting for the host to start on ${levels[raceLevelIndex] ? levels[raceLevelIndex].name : "the selected level"}.`;
+  }
+}
+
+function showRaceRoom() {
+  const setup = raceElement("race-setup");
+  const panel = raceElement("race-room-panel");
+  const close = raceElement("race-close");
+  const leaveButtonEl = raceElement("race-leave");
+  const code = raceElement("race-room-code");
+  if (setup) setup.hidden = true;
+  if (panel) panel.hidden = false;
+  if (close) close.hidden = true;
+  if (leaveButtonEl) leaveButtonEl.hidden = false;
+  if (code) code.textContent = `ND-${raceRoomCode}`;
+  renderRacePlayers();
+}
+
+async function connectRaceRoom(code, isHost, levelIndex) {
+  if (!supabaseClient || !authUser) {
+    setRaceStatus("Sign in to an account before creating or joining a race.");
+    return;
+  }
+  if (raceChannel) await leaveRaceRoom();
+  raceRoomCode = code;
+  raceIsHost = isHost;
+  raceHostId = isHost ? authUser.id : "";
+  raceLevelIndex = levelIndex;
+  if (!isHost) {
+    raceRoomBotCount = 0;
+    raceRoomBotDifficulty = "normal";
+  }
+  racePlayers.clear();
+  raceBots = [];
+  raceBotStartAtMs = 0;
+  raceWinnerId = "";
+  raceWinnerName = "";
+  raceHostMissing = false;
+  raceEnemySlowUntilMs = 0;
+  racePowerCooldowns.clear();
+  racePowerPending.clear();
+  racePowerMessage = "";
+  racePowerMessageUntilMs = 0;
+  racePowerFx = null;
+  setRaceStatus("Connecting to race room…");
+
+  const channel = supabaseClient.channel(`race:${code}`, {
+    config: { presence: { key: authUser.id } },
+  });
+  raceChannel = channel;
+  channel
+    .on("presence", { event: "sync" }, () => updateRacePresence())
+    .on("broadcast", { event: "race_join" }, async ({ payload }) => {
+      if (!raceIsHost || !raceChannel || !payload || payload.userId === authUser.id) return;
+      await raceChannel.send({
+        type: "broadcast",
+        event: "race_room",
+        payload: {
+          hostId: raceHostId,
+          levelIndex: raceLevelIndex,
+          botCount: raceRoomBotCount,
+          botDifficulty: raceRoomBotDifficulty,
+        },
+      });
+    })
+    .on("broadcast", { event: "race_room" }, ({ payload }) => {
+      if (!payload || typeof payload.hostId !== "string" || !Number.isInteger(payload.levelIndex)) return;
+      if (payload.levelIndex < 0 || payload.levelIndex >= levels.length) return;
+      if (payload.botCount !== undefined) {
+        const botSettings = normalizeRaceBotSettings(
+          payload.botCount,
+          payload.botDifficulty || "normal"
+        );
+        if (!botSettings) return;
+        raceRoomBotCount = botSettings.count;
+        raceRoomBotDifficulty = botSettings.difficulty;
+      }
+      raceHostId = payload.hostId;
+      raceLevelIndex = payload.levelIndex;
+      renderRacePlayers();
+    })
+    .on("broadcast", { event: "race_start" }, ({ payload }) => {
+      const botSettings = normalizeRaceBotSettings(
+        payload && payload.botCount !== undefined ? payload.botCount : 0,
+        payload && payload.botDifficulty ? payload.botDifficulty : "normal"
+      );
+      if (
+        !payload ||
+        payload.hostId !== raceHostId ||
+        !Number.isInteger(payload.levelIndex) ||
+        payload.levelIndex < 0 ||
+        payload.levelIndex >= levels.length ||
+        !Number.isFinite(payload.startInMs) ||
+        payload.startInMs < 1000 ||
+        payload.startInMs > 10000 ||
+        !botSettings
+      ) return;
+      startMultiplayerRace(payload.levelIndex, Date.now() + payload.startInMs, botSettings);
+    })
+    .on("broadcast", { event: "race_state" }, ({ payload }) => {
+      if (
+        !payload ||
+        typeof payload.userId !== "string" ||
+        payload.userId === (authUser && authUser.id) ||
+        !racePlayers.has(payload.userId) ||
+        !Number.isFinite(payload.x) ||
+        !Number.isFinite(payload.y) ||
+        !Number.isFinite(payload.progress)
+      ) return;
+      const player = racePlayers.get(payload.userId);
+      player.x = payload.x;
+      player.y = payload.y;
+      player.progress = Math.max(0, Math.min(100, payload.progress));
+      player.dead = payload.dead === true;
+      player.done = payload.done === true;
+      player.isShip = payload.isShip === true;
+      if (player.done && !raceWinnerId) {
+        raceWinnerId = payload.userId;
+        raceWinnerName = player.name;
+      }
+    })
+    .on("broadcast", { event: "race_power" }, ({ payload }) => {
+      if (
+        !raceMode ||
+        !raceStartedAtMs ||
+        !payload ||
+        typeof payload.userId !== "string" ||
+        payload.userId === (authUser && authUser.id)
+      ) return;
+      const player = racePlayers.get(payload.userId);
+      const power = racePowerForCosmetic(payload.cosmeticId);
+      const botTargetId = typeof payload.targetBotId === "string" ? payload.targetBotId : "";
+      const botTarget = botTargetId
+        ? raceBots.find((bot) => bot.userId === botTargetId && !bot.done)
+        : null;
+      if (
+        !player ||
+        !power ||
+        payload.power !== power.id ||
+        !Number.isFinite(payload.x) ||
+        !Number.isFinite(payload.y) ||
+        (botTargetId && !botTarget) ||
+        !player.powerCosmetics.includes(payload.cosmeticId) ||
+        (player.lastPowerAt && player.lastPowerAt[power.id] &&
+          Date.now() - player.lastPowerAt[power.id] < power.cooldownMs)
+      ) return;
+      if (!player.lastPowerAt) player.lastPowerAt = {};
+      player.lastPowerAt[power.id] = Date.now();
+      if (botTarget) {
+        botTarget.penaltyMs += power.slowDurationMs;
+        botTarget.slowFrames += Math.ceil(power.slowDurationMs / RACE_BOT_STEP_MS);
+        racePowerMessage = `${player.name} slowed ${botTarget.name}!`;
+      } else {
+        raceEnemySlowUntilMs = Math.max(raceEnemySlowUntilMs, Date.now() + power.slowDurationMs);
+        racePowerMessage = power.id === "toxic_bloom"
+          ? `${player.name}'s Toxic Bloom poisoned you!`
+          : power.id === "aurora_flash"
+            ? `${player.name}'s aurora dazzled you!`
+            : power.id === "gravity_well"
+              ? `${player.name}'s Gravity Well pulled you in!`
+              : `${player.name}'s ${power.name} hit!`;
+      }
+      racePowerMessageUntilMs = Date.now() + power.slowDurationMs;
+      racePowerFx = {
+        type: power.id,
+        fromX: payload.x,
+        fromY: payload.y,
+        toX: botTarget ? botTarget.x : undefined,
+        toY: botTarget ? botTarget.y : undefined,
+        startedAt: Date.now(),
+        duration: power.effectDurationMs,
+      };
+    });
+  try {
+    await new Promise((resolve, reject) => {
+      channel.subscribe((status, error) => {
+        if (status === "SUBSCRIBED") resolve();
+        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          reject(error || new Error(`Race channel ${status.toLowerCase()}`));
+        }
+      });
+    });
+    if (raceChannel !== channel) return;
+    const trackStatus = await channel.track({
+      name: racePlayerName(),
+      host: isHost,
+      levelIndex: isHost ? levelIndex : null,
+      botCount: isHost ? raceRoomBotCount : 0,
+      botDifficulty: isHost ? raceRoomBotDifficulty : "normal",
+      powerCosmetics: racePowerCosmetics(),
+      joinedAt: Date.now(),
+    });
+    if (trackStatus !== "ok") throw new Error(`Presence tracking failed (${trackStatus})`);
+    updateRacePresence();
+    showRaceRoom();
+    setRaceStatus(isHost ? "Race room created. Share the code with your opponent." : "Joined race room.");
+    if (!isHost) {
+      const status = await channel.send({
+        type: "broadcast",
+        event: "race_join",
+        payload: { userId: authUser.id },
+      });
+      if (status !== "ok") setRaceStatus(`Could not announce race-room entry (${status}).`);
+    } else {
+      const status = await channel.send({
+        type: "broadcast",
+        event: "race_room",
+        payload: {
+          hostId: authUser.id,
+          levelIndex,
+          botCount: raceRoomBotCount,
+          botDifficulty: raceRoomBotDifficulty,
+        },
+      });
+      if (status !== "ok") setRaceStatus(`Could not announce race-room details (${status}).`);
+    }
+  } catch (error) {
+    if (raceChannel === channel) await leaveRaceRoom();
+    setRaceStatus(`Could not connect to race room: ${error.message}`);
+  }
+}
+
+async function leaveRaceRoom() {
+  const channel = raceChannel;
+  raceChannel = null;
+  raceRoomCode = "";
+  raceIsHost = false;
+  raceHostId = "";
+  raceMode = false;
+  raceStartAtMs = 0;
+  raceStartedAtMs = 0;
+  raceWinnerId = "";
+  raceWinnerName = "";
+  raceHostMissing = false;
+  raceEnemySlowUntilMs = 0;
+  raceBots = [];
+  raceBotStartAtMs = 0;
+  racePowerCooldowns.clear();
+  racePowerPending.clear();
+  racePowerMessage = "";
+  racePowerMessageUntilMs = 0;
+  racePowerFx = null;
+  if (racePracticeModeCaptured) {
+    practiceMode = racePreviousPracticeMode;
+    racePreviousPracticeMode = false;
+    racePracticeModeCaptured = false;
+  }
+  racePlayers.clear();
+  if (channel && supabaseClient) {
+    const status = await supabaseClient.removeChannel(channel);
+    if (status !== "ok") console.warn("[race] Could not leave race room:", status);
+  }
+}
+
+function startMultiplayerRace(levelIndex, startAt, botSettings = { count: 0, difficulty: "normal" }) {
+  const validatedBotSettings = normalizeRaceBotSettings(botSettings.count, botSettings.difficulty);
+  if (!validatedBotSettings) return;
+  raceLevelIndex = levelIndex;
+  raceMode = true;
+  raceWinnerId = "";
+  raceWinnerName = "";
+  raceStartAtMs = startAt;
+  raceStartedAtMs = 0;
+  createRaceBots(validatedBotSettings, startAt);
+  racePreviousPracticeMode = practiceMode;
+  racePracticeModeCaptured = true;
+  const modal = raceElement("race-modal");
+  if (modal) modal.hidden = true;
+  practiceMode = false;
+  startLevel(levelIndex);
+}
+
+function startSoloBotRace() {
+  const levelSelect = raceElement("race-level");
+  const levelIndex = Number(levelSelect && levelSelect.value);
+  const botSettings = selectedRaceBotSettings();
+  if (!Number.isInteger(levelIndex) || levelIndex < 0 || levelIndex >= levels.length) {
+    setRaceStatus("Choose a valid built-in level.");
+    return;
+  }
+  if (!botSettings || botSettings.count < 1) {
+    setRaceStatus("Choose at least one CPU racer.");
+    return;
+  }
+  raceRoomBotCount = botSettings.count;
+  raceRoomBotDifficulty = botSettings.difficulty;
+  raceChannel = null;
+  raceIsHost = false;
+  raceHostId = "";
+  raceRoomCode = "";
+  startMultiplayerRace(levelIndex, Date.now() + 5000, botSettings);
+}
+
+async function startRaceFromLobby() {
+  if (!raceChannel || !raceIsHost || (racePlayers.size < 2 && raceRoomBotCount < 1)) return;
+  const botSettings = normalizeRaceBotSettings(raceRoomBotCount, raceRoomBotDifficulty);
+  if (!botSettings) return;
+  const payload = {
+    hostId: raceHostId,
+    levelIndex: raceLevelIndex,
+    startInMs: 5000,
+    botCount: botSettings.count,
+    botDifficulty: botSettings.difficulty,
+  };
+  const status = await raceChannel.send({
+    type: "broadcast",
+    event: "race_start",
+    payload,
+  });
+  if (status !== "ok") {
+    setRaceStatus(`Could not broadcast race start (${status}).`);
+    return;
+  }
+  startMultiplayerRace(payload.levelIndex, Date.now() + payload.startInMs, botSettings);
+}
+
+function normalizeRaceCode(value) {
+  const code = String(value || "").trim().toUpperCase().replace(/^ND-/, "");
+  return /^[A-HJ-NP-Z2-9]{6}$/.test(code) ? code : "";
+}
+
+function racePowerForCosmetic(cosmeticId) {
+  return RACE_POWER_DEFINITIONS.find((power) => power.cosmeticId === cosmeticId) || null;
+}
+
+function racePowerForId(powerId) {
+  return RACE_POWER_DEFINITIONS.find((power) => power.id === powerId) || null;
+}
+
+function racePowerCosmetics() {
+  const equipped = new Set();
+  if (playerShipItem === "ship_kunai" && playerShipData && playerShipData.style === "kunai") {
+    equipped.add("ship_kunai");
+  }
+  if (
+    playerTrailItem === "trail_shuriken" &&
+    playerTrailData &&
+    playerTrailData.style === "shuriken"
+  ) equipped.add("trail_shuriken");
+  if (
+    RACE_POWER_DEFINITIONS.some(
+      (power) => power.category === "gradient" && power.cosmeticId === playerGradientItem
+    ) &&
+    playerGradientData
+  ) equipped.add(playerGradientItem);
+  if (
+    RACE_POWER_DEFINITIONS.some(
+      (power) => power.category === "effect" && power.cosmeticId === playerEffectItem
+    ) &&
+    playerEffectData
+  ) equipped.add(playerEffectItem);
+  return RACE_POWER_DEFINITIONS.filter((power) => equipped.has(power.cosmeticId));
+}
+
+function racePowerButtonRect(index) {
+  const w = Math.min(196, W - 24);
+  return { x: W - w - 12, y: H - 108 - index * 46, w, h: 40 };
+}
+
+async function activateRacePower(powerId) {
+  const power = racePowerCosmetics().find((item) => item.id === powerId);
+  const soloBotRace = raceMode && !raceChannel && raceBots.length > 0;
+  const opponents = raceOpponents();
+  const remoteTarget = Array.from(racePlayers.values()).find(
+    (player) => player.userId !== (authUser && authUser.id)
+  );
+  const botTarget = remoteTarget
+    ? null
+    : raceBots
+        .filter((bot) => !bot.done)
+        .sort((a, b) => b.progress - a.progress)[0] || null;
+  if (
+    !raceMode ||
+    (!raceChannel && !soloBotRace) ||
+    (raceChannel && !authUser) ||
+    !power ||
+    gameState !== "playing" ||
+    P.dead ||
+    P.done ||
+    !raceStartedAtMs ||
+    Date.now() < raceStartAtMs ||
+    opponents.length < 1 ||
+    racePowerPending.has(power.id) ||
+    Date.now() < (racePowerCooldowns.get(power.id) || 0)
+  ) return false;
+
+  racePowerPending.add(power.id);
+  try {
+    if (raceChannel) {
+      const status = await raceChannel.send({
+        type: "broadcast",
+        event: "race_power",
+        payload: {
+          userId: authUser.id,
+          power: power.id,
+          cosmeticId: power.cosmeticId,
+          x: P.x,
+          y: P.y,
+          targetBotId: botTarget ? botTarget.userId : "",
+        },
+      });
+      if (status !== "ok") {
+        racePowerMessage = `Power failed (${status})`;
+        racePowerMessageUntilMs = Date.now() + 2200;
+        return false;
+      }
+    } else if (!botTarget) {
+      return false;
+    }
+    if (botTarget) {
+      botTarget.penaltyMs += power.slowDurationMs;
+      botTarget.slowFrames += Math.ceil(power.slowDurationMs / RACE_BOT_STEP_MS);
+    }
+    racePowerCooldowns.set(power.id, Date.now() + power.cooldownMs);
+    racePowerMessage = `${power.name} activated!`;
+    racePowerMessageUntilMs = Date.now() + 1800;
+    racePowerFx = {
+      type: power.id,
+      fromX: P.x,
+      fromY: P.y,
+      toX: botTarget && Number.isFinite(botTarget.x)
+        ? botTarget.x
+        : remoteTarget && Number.isFinite(remoteTarget.x)
+          ? remoteTarget.x
+          : P.x + W * 0.6,
+      toY: botTarget && Number.isFinite(botTarget.y)
+        ? botTarget.y
+        : remoteTarget && Number.isFinite(remoteTarget.y)
+          ? remoteTarget.y
+          : P.y,
+      startedAt: Date.now(),
+      duration: power.effectDurationMs,
+    };
+    return true;
+  } catch (error) {
+    racePowerMessage = `Power failed: ${error.message}`;
+    racePowerMessageUntilMs = Date.now() + 2200;
+    return false;
+  } finally {
+    racePowerPending.delete(power.id);
+  }
+}
+
+function openRaceLobby() {
+  const modal = raceElement("race-modal");
+  const levelSelect = raceElement("race-level");
+  if (!modal || !levelSelect) return;
+  levelSelect.replaceChildren();
+  levels.forEach((level, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = level.name;
+    levelSelect.appendChild(option);
+  });
+  const setup = raceElement("race-setup");
+  const panel = raceElement("race-room-panel");
+  const close = raceElement("race-close");
+  const leaveButtonEl = raceElement("race-leave");
+  const signedIn = Boolean(authUser && supabaseClient);
+  if (setup) setup.hidden = false;
+  if (panel) panel.hidden = true;
+  if (close) close.hidden = false;
+  if (leaveButtonEl) leaveButtonEl.hidden = true;
+  for (const id of ["race-create", "race-join", "race-code-input"]) {
+    const control = raceElement(id);
+    if (control) control.disabled = !signedIn;
+  }
+  setRaceStatus(
+    signedIn
+      ? "Race solo against bots, or create a room and invite another player."
+      : "Race solo against bots now. Sign in to create or join online rooms."
+  );
+  modal.hidden = false;
+
+  raceElement("race-vs-bots").onclick = () => startSoloBotRace();
+  raceElement("race-create").onclick = () => {
+    const selected = Number(levelSelect.value);
+    if (!Number.isInteger(selected) || selected < 0 || selected >= levels.length) {
+      setRaceStatus("Choose a valid built-in level.");
+      return;
+    }
+    const botSettings = selectedRaceBotSettings();
+    if (!botSettings) {
+      setRaceStatus("Choose valid CPU racer settings.");
+      return;
+    }
+    raceRoomBotCount = botSettings.count;
+    raceRoomBotDifficulty = botSettings.difficulty;
+    connectRaceRoom(createRaceCode(), true, selected);
+  };
+  raceElement("race-join").onclick = () => {
+    const input = raceElement("race-code-input");
+    const code = normalizeRaceCode(input && input.value);
+    if (!code) {
+      setRaceStatus("Enter the six-character room code.");
+      return;
+    }
+    connectRaceRoom(code, false, 0);
+  };
+  raceElement("race-start").onclick = () => startRaceFromLobby();
+  raceElement("race-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(`ND-${raceRoomCode}`);
+      setRaceStatus("Room code copied.");
+    } catch (error) {
+      setRaceStatus(`Could not copy the room code: ${error.message}`);
+    }
+  };
+  const leaveRoom = async () => {
+    await leaveRaceRoom();
+    modal.hidden = true;
+    const setupPanel = raceElement("race-setup");
+    const roomPanel = raceElement("race-room-panel");
+    const closeButton = raceElement("race-close");
+    const leaveButton = raceElement("race-leave");
+    if (setupPanel) setupPanel.hidden = false;
+    if (roomPanel) roomPanel.hidden = true;
+    if (closeButton) closeButton.hidden = false;
+    if (leaveButton) leaveButton.hidden = true;
+    setRaceStatus("");
+  };
+  raceElement("race-close").onclick = leaveRoom;
+  raceElement("race-leave").onclick = leaveRoom;
+}
+
+function sendRaceState() {
+  if (!raceMode || !raceChannel || !authUser) return;
+  const timestamp = Date.now();
+  if (timestamp - raceLastStateAtMs < 150) return;
+  raceLastStateAtMs = timestamp;
+  const payload = {
+    userId: authUser.id,
+    x: P.x,
+    y: P.y,
+    progress: getProgress(),
+    dead: P.dead,
+    done: P.done,
+    isShip: P.isShip,
+  };
+  raceChannel
+    .send({ type: "broadcast", event: "race_state", payload })
+    .then((status) => {
+      if (status !== "ok") console.warn("[race] Could not send player state:", status);
+    })
+    .catch((error) => console.warn("[race] Could not send player state:", error.message));
+}
+
+function drawRaceOpponents() {
+  if (!raceMode) return;
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.font = "bold 12px system-ui, sans-serif";
+  for (const player of raceOpponents()) {
+    if (
+      !Number.isFinite(player.x) ||
+      !Number.isFinite(player.y) ||
+      player.dead
+    ) continue;
+    const x = player.x - cameraX;
+    if (x < -PS || x > W + PS) continue;
+    ctx.globalAlpha = 0.55;
+    ctx.shadowColor = player.isBot ? "#ff66cc" : "#44ddff";
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = player.isBot ? "#ff66cc" : "#44ddff";
+    ctx.fillRect(x, player.y, PS, PS);
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#fff";
+    ctx.fillText(player.name, x + PS / 2, player.y - 8);
+  }
+  ctx.restore();
+}
+
+function drawRacePowerEffect() {
+  if (!racePowerFx) return;
+  const elapsed = Date.now() - racePowerFx.startedAt;
+  const progress = elapsed / racePowerFx.duration;
+  if (progress >= 1) {
+    racePowerFx = null;
+    return;
+  }
+  const power = racePowerForId(racePowerFx.type);
+  if (!power) {
+    racePowerFx = null;
+    return;
+  }
+  ctx.save();
+  const toX = (Number.isFinite(racePowerFx.toX) ? racePowerFx.toX : P.x) - cameraX + PS / 2;
+  const toY = (Number.isFinite(racePowerFx.toY) ? racePowerFx.toY : P.y) + PS / 2;
+  if (power.effect === "kunai") {
+    const fromX = racePowerFx.fromX - cameraX + PS / 2;
+    const fromY = racePowerFx.fromY + PS / 2;
+    const x = fromX + (toX - fromX) * progress;
+    const y = fromY + (toY - fromY) * progress;
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(toY - fromY, toX - fromX));
+    ctx.globalAlpha = Math.min(1, (1 - progress) * 2.4);
+    drawKunaiShip(ctx, PS * 0.9, NINJA_COSMETIC_ACCENT);
+  } else if (power.effect === "shuriken") {
+    const fromX = racePowerFx.fromX - cameraX + PS / 2;
+    const fromY = racePowerFx.fromY + PS / 2;
+    const angle = Math.atan2(toY - fromY, toX - fromX);
+    for (let shard = 0; shard < 3; shard++) {
+      const delay = shard * 0.19;
+      const shardProgress = Math.max(0, Math.min(1, (progress - delay) / (1 - delay)));
+      const x = fromX + (toX - fromX) * shardProgress;
+      const y = fromY + (toY - fromY) * shardProgress;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle + elapsed * 0.015 + shard * 0.7);
+      ctx.globalAlpha = shardProgress === 0 && progress < delay
+        ? 0
+        : Math.min(1, (1 - shardProgress) * 2.2);
+      drawShurikenTrail(ctx, PS * 0.52, "#ff643d", elapsed * 0.02 + shard);
+      ctx.restore();
+    }
+  } else if (power.effect === "toxic") {
+    const radius = 34 + progress * Math.max(W, H) * 0.3;
+    const glow = ctx.createRadialGradient(toX, toY, 8, toX, toY, radius);
+    glow.addColorStop(0, "rgba(156, 255, 87, 0.72)");
+    glow.addColorStop(0.55, "rgba(86, 220, 54, 0.34)");
+    glow.addColorStop(1, "rgba(86, 220, 54, 0)");
+    ctx.globalAlpha = Math.sin(progress * Math.PI) * 0.9;
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(toX, toY, radius, 0, Math.PI * 2);
+    ctx.fill();
+    for (let spore = 0; spore < 7; spore++) {
+      const angle = spore * (Math.PI * 2 / 7) + elapsed * 0.002;
+      const orbit = 12 + progress * 50 + Math.sin(elapsed * 0.01 + spore) * 8;
+      ctx.globalAlpha = (1 - progress) * 0.85;
+      ctx.fillStyle = spore % 2 ? "#d4ff4f" : "#59f36d";
+      ctx.beginPath();
+      ctx.arc(toX + Math.cos(angle) * orbit, toY + Math.sin(angle) * orbit, 4 + (spore % 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (power.effect === "aurora") {
+    const alpha = Math.sin(progress * Math.PI) * 0.42;
+    const glow = ctx.createLinearGradient(0, 0, W, H);
+    glow.addColorStop(0, "#35ffbc");
+    glow.addColorStop(0.35, "#61c9ff");
+    glow.addColorStop(0.68, "#a87bff");
+    glow.addColorStop(1, "#ff77ca");
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+    const radius = 30 + progress * Math.max(W, H) * 0.42;
+    ctx.globalAlpha = (1 - progress) * 0.9;
+    ctx.strokeStyle = "#b8fff0";
+    ctx.lineWidth = Math.max(2, 14 * (1 - progress));
+    ctx.shadowColor = "#6bf5ff";
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.arc(toX, toY, radius, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (power.effect === "gravity") {
+    const radius = 28 + progress * Math.max(W, H) * 0.26;
+    const gradient = ctx.createRadialGradient(toX, toY, 2, toX, toY, radius);
+    gradient.addColorStop(0, "rgba(10, 5, 28, 0.92)");
+    gradient.addColorStop(0.35, colorAlpha(power.color, 0.72));
+    gradient.addColorStop(1, colorAlpha(power.color, 0));
+    ctx.globalAlpha = Math.sin(progress * Math.PI) * 0.9;
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(toX, toY, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#e3d6ff";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(toX, toY, radius * 0.72, radius * 0.32, elapsed * 0.003, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (power.effect === "spark" || power.effect === "comet") {
+    for (let spark = 0; spark < 8; spark++) {
+      const angle = spark * (Math.PI * 2 / 8) + elapsed * 0.002;
+      const distance = 14 + progress * Math.max(W, H) * 0.2;
+      const x = toX + Math.cos(angle) * distance;
+      const y = toY + Math.sin(angle) * distance;
+      const size = (power.effect === "comet" ? 7 : 4) * (1 - progress);
+      ctx.globalAlpha = (1 - progress) * 0.95;
+      ctx.strokeStyle = spark % 2 ? "#fff6b0" : power.color;
+      ctx.lineWidth = power.effect === "comet" ? 3 : 2;
+      ctx.beginPath();
+      ctx.moveTo(x - size, y);
+      ctx.lineTo(x + size, y);
+      ctx.moveTo(x, y - size);
+      ctx.lineTo(x, y + size);
+      ctx.stroke();
+    }
+  } else {
+    const radius = 24 + progress * Math.max(W, H) * 0.34;
+    const rings = power.effect === "pulse" ? 3 : 2;
+    for (let ring = 0; ring < rings; ring++) {
+      const ringProgress = Math.max(0, Math.min(1, progress + ring * 0.16));
+      ctx.globalAlpha = (1 - ringProgress) * 0.82;
+      ctx.strokeStyle = ring === 1 ? "#fff" : power.color;
+      ctx.lineWidth = Math.max(2, 8 * (1 - ringProgress));
+      ctx.shadowColor = power.color;
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.arc(toX, toY, radius * ringProgress, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (power.effect === "flare" || power.effect === "surge" || power.effect === "candy") {
+      ctx.globalAlpha = Math.sin(progress * Math.PI) * (power.effect === "flare" ? 0.28 : 0.22);
+      const flash = ctx.createLinearGradient(0, 0, W, H);
+      flash.addColorStop(0, colorAlpha(power.color, 0.12));
+      flash.addColorStop(0.5, colorAlpha(power.color, 0.76));
+      flash.addColorStop(1, colorAlpha(power.color, 0.12));
+      ctx.fillStyle = flash;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+  ctx.restore();
+}
+
+function drawRaceHUD() {
+  if (!raceMode) return;
+  const remaining = raceStartAtMs ? Math.max(0, raceStartAtMs - Date.now()) : 0;
+  if (raceStartAtMs && remaining <= 0) {
+    raceStartAtMs = 0;
+    raceStartedAtMs = Date.now();
+  }
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.font = "bold 13px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(8, 8, 17, 0.72)";
+  rRect(12, 12, Math.min(220, W - 24), 42, 8);
+  ctx.fill();
+  ctx.fillStyle = "#44ddff";
+  const elapsed = raceStartedAtMs ? `${((Date.now() - raceStartedAtMs) / 1000).toFixed(1)}s` : "Waiting";
+  ctx.fillText(`RACE  ${elapsed}`, 24, 30);
+  const opponents = raceOpponents()
+    .sort((a, b) => (b.progress || 0) - (a.progress || 0));
+  const leader = opponents[0];
+  if (leader) {
+    ctx.fillStyle = "#fff";
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillText(`${leader.name}: ${Math.round(leader.progress || 0)}%`, 24, 47);
+  }
+  if (remaining > 0) {
+    ctx.textAlign = "center";
+    ctx.font = `bold ${Math.min(96, H * 0.18)}px system-ui, sans-serif`;
+    ctx.fillStyle = "#fff";
+    ctx.shadowColor = "#44ddff";
+    ctx.shadowBlur = 22;
+    ctx.fillText(String(Math.max(1, Math.ceil(remaining / 1000))), W / 2, H * 0.42);
+  } else if (raceWinnerId) {
+    const winner = raceWinnerId === raceLocalPlayerId() ? "You" : raceWinnerName;
+    ctx.textAlign = "center";
+    ctx.font = "bold 18px system-ui, sans-serif";
+    ctx.fillStyle = "#ffe79a";
+    ctx.fillText(`${winner} finished first`, W / 2, 78);
+  } else if (raceHostMissing || (raceChannel && racePlayers.size <= 1 && !raceBots.length)) {
+    ctx.textAlign = "center";
+    ctx.font = "bold 15px system-ui, sans-serif";
+    ctx.fillStyle = "#ffe79a";
+    ctx.fillText(raceHostMissing ? "Host disconnected" : "Opponent disconnected", W / 2, 78);
+  }
+
+  const powers = racePowerCosmetics();
+  const displayedPowers = powers.length ? powers : [null];
+  displayedPowers.forEach((power, index) => {
+    const powerButton = racePowerButtonRect(index);
+    const cooldownSeconds = power
+      ? Math.ceil(Math.max(0, (racePowerCooldowns.get(power.id) || 0) - Date.now()) / 1000)
+      : 0;
+    const enabled =
+      Boolean(power) &&
+      raceOpponents().length > 0 &&
+      cooldownSeconds === 0 &&
+      !racePowerPending.has(power.id) &&
+      gameState === "playing" &&
+      raceStartedAtMs > 0;
+    ctx.globalAlpha = power ? 1 : 0.72;
+    ctx.fillStyle = enabled ? colorAlpha(power.color, 0.24) : "rgba(255,255,255,0.07)";
+    ctx.strokeStyle = enabled ? power.color : "rgba(255,255,255,0.24)";
+    ctx.lineWidth = 1.5;
+    rRect(powerButton.x, powerButton.y, powerButton.w, powerButton.h, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = enabled ? "#fff" : "rgba(255,255,255,0.62)";
+    ctx.textAlign = "center";
+    ctx.font = "bold 11px system-ui, sans-serif";
+    const label = !power
+      ? "POWER LOCKED"
+      : racePowerPending.has(power.id)
+        ? `${power.name.toUpperCase()}…`
+        : cooldownSeconds > 0
+          ? `${power.name.toUpperCase()}  ${cooldownSeconds}s`
+          : `${power.name.toUpperCase()}  [${power.keyLabel}]`;
+    ctx.fillText(label, powerButton.x + powerButton.w / 2, powerButton.y + 25);
+    ctx.globalAlpha = 1;
+  });
+  const slowRemaining = Math.max(0, raceEnemySlowUntilMs - Date.now());
+  if (slowRemaining > 0) {
+    ctx.fillStyle = "#ffb5e5";
+    ctx.font = "bold 16px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`SLOWED  ${(slowRemaining / 1000).toFixed(1)}s`, W / 2, H * 0.58);
+  } else if (racePowerMessage && Date.now() < racePowerMessageUntilMs) {
+    ctx.fillStyle = "#ffb5e5";
+    ctx.font = "bold 15px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(racePowerMessage, W / 2, H * 0.58);
+  } else if (!powers.length) {
+    ctx.fillStyle = "rgba(255,255,255,0.72)";
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    const button = racePowerButtonRect(0);
+    ctx.fillText("Equip a power cosmetic", button.x + button.w / 2, button.y - 6);
+  }
+  ctx.restore();
 }
 
 function makeCloudSnapshot() {
@@ -1251,6 +2806,7 @@ function playerFillStyle(ctx, x1, y1, x2, y2) {
     return gradient;
   }
   return playerColor;
+  powerFlashFrames: 0,
 }
 
 function setPlayerSize(scale) {
@@ -1312,12 +2868,14 @@ function advancePortalEffects() {
       heldKeys.KeyD;
     const brake =
       momentumControl === "brake" ||
+  P.powerFlashFrames = 45;
       heldKeys.ArrowLeft ||
       heldKeys.KeyA;
     if (accelerate && !brake) P.speed = Math.min(SPEEDS.veryfast, P.speed + 0.06);
     else if (brake && !accelerate) P.speed = Math.max(SPEEDS.slow, P.speed - 0.08);
     else P.speed += (P.momentumBaseSpeed - P.speed) * 0.035;
     P.momentumFrames--;
+  if (P.powerFlashFrames > 0) P.powerFlashFrames--;
     if (P.momentumFrames === 0) P.speed = P.momentumBaseSpeed;
   }
   return timeScale;
@@ -1468,6 +3026,11 @@ window.addEventListener("keydown", (e) => {
     }
     if (c.startsWith("Digit")) {
       const n = Number(c.slice(5));
+  const raceModal = raceElement("race-modal");
+  if (raceModal && !raceModal.hidden) {
+    if (e.code === "Escape") raceElement("race-close").click();
+    return;
+  }
       if (n >= 1 && n <= ED_TOOLS.length) edTool = ED_TOOLS[n - 1].id;
     }
     if (c === "BracketLeft" || c === "BracketRight") {
@@ -1498,6 +3061,14 @@ window.addEventListener("keydown", (e) => {
       }
       return;
     }
+  if (raceMode) {
+    const power = racePowerCosmetics().find((item) => item.key === c);
+    if (power) {
+      e.preventDefault();
+      activateRacePower(power.id);
+      return;
+    }
+  }
     if (editorTesting && (gameState === "playing" || gameState === "paused" || gameState === "dead" || gameState === "complete")) {
       returnToEditor();
       return;
@@ -1527,12 +3098,16 @@ window.addEventListener("keydown", (e) => {
   if (c === "KeyP") {
     if (gameState === "playing") gameState = "paused";
     else if (gameState === "paused") gameState = "playing";
+    if (gameState === "complete" && raceMode) {
+      goToMenu();
+      return;
+    }
   }
   if (c === "KeyM") muted = !muted;
 
   if (gameState === "menu") {
     const max = menuScreen === "main"
-      ? 6
+      ? 7
       : menuScreen === "community"
         ? 0
         : menuScreen === "levels"
@@ -1612,6 +3187,21 @@ function tapHandler(x, y, touchId) {
       else goToMenu();
       return;
     }
+  if (gameState === "playing" && raceMode) {
+    const powers = racePowerCosmetics();
+    for (let index = 0; index < powers.length; index++) {
+      const button = racePowerButtonRect(index);
+      if (
+        x >= button.x &&
+        x <= button.x + button.w &&
+        y >= button.y &&
+        y <= button.y + button.h
+      ) {
+        activateRacePower(powers[index].id);
+        return;
+      }
+    }
+  }
     gameState = "playing";
     return;
   }
@@ -1855,6 +3445,7 @@ function applyAudioSettings() {
   const time = ac.currentTime;
   if (musicGain) musicGain.gain.setTargetAtTime(musicVolume, time, 0.02);
   if (sfxGain) sfxGain.gain.setTargetAtTime(sfxVolume, time, 0.02);
+  if (raceChannel || raceMode) leaveRaceRoom();
 }
 
 function initAudio() {
@@ -2816,6 +4407,7 @@ function recordRankedReplayFrame() {
   }
   if (!replayFormat.recordFrame(rankedReplayRecorder, mask)) {
     rankedReplayRecorder = null;
+    raceMode ||
   }
 }
 
@@ -2891,7 +4483,7 @@ function kill() {
     bestProg[currentLevelIdx] = prog;
     save();
   }
-  if (prog > 0 && !practiceMode && !editorTesting) {
+  if (prog > 0 && !practiceMode && !editorTesting && !raceMode) {
     submitLeaderboardScore(currentLevelIdx, rankedReplay);
   }
   setTimeout(() => {
@@ -2906,7 +4498,7 @@ function win() {
   gameState = "complete";
   bestProg[currentLevelIdx] = 100;
   save();
-  submitLeaderboardScore(currentLevelIdx, rankedReplay);
+  if (!raceMode) submitLeaderboardScore(currentLevelIdx, rankedReplay);
   sfxWin();
   const emitSize = playerSize();
   emitP(P.x + emitSize / 2, P.y + emitSize / 2, "#00ff88", 45, 14);
@@ -2922,9 +4514,15 @@ function update() {
   if (!levelData) return;
   recordRankedReplayFrame();
   let pSize = playerSize();
-  const timeScale = advancePortalEffects();
+  const portalTimeScale = advancePortalEffects();
+  const enemySlowActive = raceMode && Date.now() < raceEnemySlowUntilMs;
+  const timeScale = portalTimeScale * (enemySlowActive ? RACE_SLOW_TIME_SCALE : 1);
 
   recentPlayerStates.push(
+  if (raceMode && !raceWinnerId) {
+    raceWinnerId = raceLocalPlayerId();
+    raceWinnerName = racePlayerName();
+  }
     playerCheckpointSnapshot(P.x, P.y, P.isShip, P.speed, P.grounded)
   );
   if (recentPlayerStates.length > 36) recentPlayerStates.shift();
@@ -2941,6 +4539,11 @@ function update() {
   for (let i = trail.length - 1; i >= 0; i--) {
     trail[i].life -= 0.06;
     if (trail[i].life <= 0) trail.splice(i, 1);
+  if (raceMode && raceStartAtMs) {
+    if (Date.now() < raceStartAtMs) return;
+    raceStartedAtMs = raceStartAtMs;
+    raceStartAtMs = 0;
+  }
   }
 
   // Practice checkpoints remember mode, height, and speed.
@@ -3528,7 +5131,10 @@ function drawObs() {
           fast: "#ff8800",
           veryfast: "#ff0044",
         };
-        const c = cols[o.spd] || "#fff";
+        const c =
+          playerEffectData && playerEffectData.style === "power"
+            ? playerEffectData.color
+            : cols[o.spd] || "#fff";
         ctx.strokeStyle = c;
         ctx.shadowColor = c;
         ctx.shadowBlur = 16;
@@ -3569,8 +5175,12 @@ function drawObs() {
           momentumP: { color: "#ff9966", mark: "M" },
         };
         const portal = portals[o.type];
-        ctx.strokeStyle = portal.color;
-        ctx.shadowColor = portal.color;
+        const portalColor =
+          playerEffectData && playerEffectData.style === "power"
+            ? playerEffectData.color
+            : portal.color;
+        ctx.strokeStyle = portalColor;
+        ctx.shadowColor = portalColor;
         ctx.shadowBlur = o._hit ? 4 : 18;
         ctx.globalAlpha = o._hit ? 0.4 : 0.9;
         ctx.lineWidth = 5;
@@ -3579,7 +5189,7 @@ function drawObs() {
         ctx.lineTo(sx, groundY);
         ctx.stroke();
         ctx.globalAlpha = 1;
-        ctx.fillStyle = portal.color;
+        ctx.fillStyle = portalColor;
         ctx.beginPath();
         ctx.arc(sx, groundY - 52, 16, 0, Math.PI * 2);
         ctx.fill();
@@ -3939,7 +5549,19 @@ function drawPlayer() {
   ctx.rotate(P.rot);
   ctx.scale(P.sizeScale, P.sizeScale);
 
-  if (playerEffectData && (playerEffectData.style === "pulse" || playerEffectData.style === "spark")) {
+  const powerActive =
+    P.powerFlashFrames > 0 ||
+    P.sizeFrames > 0 ||
+    P.gravityFrames > 0 ||
+    P.slowTimeFrames > 0 ||
+    P.momentumFrames > 0 ||
+    P.extraJumps > 0;
+  if (
+    playerEffectData &&
+    (playerEffectData.style === "pulse" ||
+      playerEffectData.style === "spark" ||
+      (playerEffectData.style === "power" && powerActive))
+  ) {
     const effectColor = playerEffectData.color;
     const phase = now() * 0.004;
     ctx.save();
@@ -3948,9 +5570,30 @@ function drawPlayer() {
     ctx.shadowColor = effectColor;
     ctx.shadowBlur = 18;
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(0, 0, PS * (0.72 + Math.sin(phase) * 0.08), 0, Math.PI * 2);
-    ctx.stroke();
+    if (playerEffectData.style === "power") {
+      for (let ring = 0; ring < 3; ring++) {
+        ctx.beginPath();
+        ctx.arc(
+          0,
+          0,
+          PS * (0.7 + ring * 0.2 + Math.sin(phase + ring) * 0.04),
+          phase * (ring % 2 ? -1 : 1) + ring * 0.7,
+          phase * (ring % 2 ? -1 : 1) + ring * 0.7 + Math.PI * 1.35
+        );
+        ctx.stroke();
+      }
+      ctx.fillStyle = effectColor;
+      for (let spark = 0; spark < 4; spark++) {
+        const angle = phase + spark * Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(angle) * PS * 0.92, Math.sin(angle) * PS * 0.92, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, PS * (0.72 + Math.sin(phase) * 0.08), 0, Math.PI * 2);
+      ctx.stroke();
+    }
     if (playerEffectData.style === "spark") {
       ctx.fillStyle = effectColor;
       for (let i = 0; i < 4; i++) {
@@ -4749,6 +6392,7 @@ function drawMenu() {
 
     items.forEach((it, i) => {
       const enter = menuEnter(i);
+      { label: "Race Mode", col: "#ff66cc" },
       const by = top + i * gap + (1 - enter) * 18;
       const hov = menuSel === i || isMenuPointerOver(bx, by, bw, bh);
       ctx.save();
@@ -5503,7 +7147,7 @@ function menuAction() {
       menuSel = 0;
     } else if (menuSel === 6 && window.NDCommunity) {
       window.NDCommunity.open("profile");
-    }
+    } else if (menuSel === 7) openRaceLobby();
   } else if (menuScreen === "settings") {
     if (menuSel === 0) changePlayerName();
     else if (menuSel === 1) {
@@ -5583,7 +7227,7 @@ function menuAction() {
 function menuClickAt(mx, my) {
   for (const b of menuBtns) {
     if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
-      if (menuScreen === "main" && b.act < 7) {
+      if (menuScreen === "main" && b.act < 8) {
         menuSel = b.act;
         menuAction();
       } else if (menuScreen === "settings" || menuScreen === "account") {
@@ -6440,6 +8084,8 @@ function frame() {
     drawMenu();
   } else if (gameState === "editor") {
     drawEditor();
+  if (raceMode) updateRaceBots();
+  if (raceMode) sendRaceState();
   } else {
     ctx.save();
     const zoom = landscapeGameplayZoom();
@@ -6476,9 +8122,12 @@ function drawDiscordBadge() {
   } else {
   label =
     discordState === "ready"
+    drawRaceOpponents();
+    drawRacePowerEffect();
       ? discordAuthed
         ? discordPresenceError
           ? "Discord connected • presence failed"
+    drawRaceHUD();
           : discordPresenceOk
             ? "Discord • " + discordPresenceStored.slice(0, 30)
             : "Discord connected • authed"

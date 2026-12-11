@@ -194,6 +194,13 @@ async function run() {
       item_data: { color: "#62ffd2", style: "spark" },
     },
     {
+      item_id: "effect_power_surge",
+      title: "Power Surge",
+      item_type: "effect",
+      price: 750,
+      item_data: { color: "#ff8b38", style: "power" },
+    },
+    {
       item_id: "ship_kunai",
       title: "Kunai",
       item_type: "ship",
@@ -334,7 +341,7 @@ async function run() {
   const adminTab = tabs.find((tab) => tab.dataset.communityPage === "admin");
   const reportTab = tabs.find((tab) => tab.dataset.communityPage === "bug-report");
   const securityTab = tabs.find((tab) => tab.dataset.communityPage === "security");
-  assert.equal(content.children.find((child) => child.className === "community-shop-grid").children.length, 12);
+  assert.equal(content.children.find((child) => child.className === "community-shop-grid").children.length, 13);
   assert.equal(find(content, (element) => element.className.startsWith("community-item-preview")).style.background,
     "linear-gradient(135deg, #ff4f81, #ffb347)");
   assert.ok(find(content, (element) => element.className.includes("community-item-preview-effect")));
@@ -345,6 +352,7 @@ async function run() {
       .style["--item-color"],
     "#ff643d"
   );
+  assert.ok(find(content, (element) => element.textContent === "Power Surge"));
 
   const buy = find(content, (element) => element.tagName === "button" && element.textContent === "Buy");
   await buy.dispatch("click");

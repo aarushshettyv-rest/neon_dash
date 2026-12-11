@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Neon Dash">
   <meta name="theme-color" content="#0b0b14">
-  <link rel="stylesheet" href="styles.css?v=14">
+  <link rel="stylesheet" href="styles.css?v=15">
 </head>
 <body>
   <canvas id="c"></canvas>
@@ -56,6 +56,53 @@
       <div id="community-content" class="community-content" tabindex="0"></div>
     </section>
   </div>
+  <div id="race-modal" class="race-modal" hidden>
+    <section class="race-card" role="dialog" aria-modal="true" aria-labelledby="race-title">
+      <header class="race-header">
+        <div>
+          <h2 id="race-title">Race Mode</h2>
+          <p id="race-status" role="status" aria-live="polite"></p>
+        </div>
+        <button id="race-close" type="button">Close</button>
+      </header>
+      <div id="race-setup">
+        <label for="race-level">Level</label>
+        <select id="race-level"></select>
+        <label for="race-bot-count">CPU racers</label>
+        <select id="race-bot-count">
+          <option value="0">No bots</option>
+          <option value="1" selected>1 bot</option>
+          <option value="2">2 bots</option>
+          <option value="3">3 bots</option>
+        </select>
+        <label for="race-bot-difficulty">Bot difficulty</label>
+        <select id="race-bot-difficulty">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+        <button id="race-vs-bots" type="button">Race vs Bots</button>
+        <div id="race-online-controls">
+          <h3>Online Race</h3>
+          <button id="race-create" type="button">Create Room</button>
+          <div class="race-join-row">
+            <label for="race-code-input">Room code</label>
+            <input id="race-code-input" type="text" maxlength="9" autocomplete="off" placeholder="ND-ABC123">
+            <button id="race-join" type="button">Join</button>
+          </div>
+        </div>
+      </div>
+      <div id="race-room-panel" hidden>
+        <p>Room code: <strong id="race-room-code"></strong> <button id="race-copy" type="button">Copy</button></p>
+        <p id="race-waiting" class="race-waiting"></p>
+        <ul id="race-players"></ul>
+        <div class="race-actions">
+          <button id="race-start" type="button">Start Race</button>
+          <button id="race-leave" type="button">Leave Room</button>
+        </div>
+      </div>
+    </section>
+  </div>
   <div id="discord-widget" hidden>
     <iframe src="https://discord.com/widget?id=1574346031733276773&theme=dark" width="350" height="500" allowtransparency="true" frameborder="0" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts" loading="lazy"></iframe>
   </div>
@@ -74,10 +121,10 @@
       });
     }
   </script>
-  <script src="supabase-config.js?v=10"></script>
+  <script src="supabase-config.js?v=11"></script>
   <script src="replay-format.js?v=1"></script>
   <script src="demonic-saw.js?v=1"></script>
-  <script src="community.js?v=6"></script>
-  <script src="game.js?v=31"></script>
+  <script src="community.js?v=8"></script>
+  <script src="game.js?v=39"></script>
 </body>
 </html>

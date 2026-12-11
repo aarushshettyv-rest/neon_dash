@@ -36,7 +36,7 @@ function makeEl(id) {
     width: 0,
     height: 0,
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    appendChild() {}, removeChild() {}, addEventListener() {}, removeEventListener() {},
+    appendChild() {}, removeChild() {}, replaceChildren() {}, addEventListener() {}, removeEventListener() {},
     setAttribute() {}, getAttribute: () => null, removeAttribute() {},
     querySelector: () => makeEl("q"), querySelectorAll: () => [],
     getContext: () => ctxStub,
@@ -144,6 +144,13 @@ const hook = `
   builtLevelNames() { return makeLevels().map((level) => level.name); },
   setOAuthClient(client) { supabaseClient = client; },
   setAuthUser(user) { authUser = user; },
+  setAuthAvailability(config, library) {
+    window.GD_SUPABASE_CONFIG = config;
+    window.supabase = library;
+    supabaseClient = null;
+  },
+  supabaseUnavailableMessage() { return supabaseUnavailableMessage(); },
+  accountMessage() { return accountMessage; },
   signInWithGoogle() { return signInWithGoogle(); },
   signInWithPasskey(token) { return signInWithPasskey(token); },
   openPasskeyAuth() { openPasskeyAuth(); },
@@ -153,6 +160,79 @@ const hook = `
   accountMenuActions() { return accountMenuActions(); },
   runAccountMenuAction(actionId) { runAccountMenuAction(actionId); },
   menuAction() { menuAction(); },
+  normalizeRaceCode(value) { return normalizeRaceCode(value); },
+  connectRaceRoom(code, host, levelIndex) { return connectRaceRoom(code, host, levelIndex); },
+  startRaceFromLobby() { return startRaceFromLobby(); },
+  leaveRaceRoom() { return leaveRaceRoom(); },
+  raceState() { return { active: raceMode, startAt: raceStartAtMs, level: raceLevelIndex, host: raceIsHost, players: racePlayers.size, winner: raceWinnerId, winnerName: raceWinnerName }; },
+  raceBotState() {
+    return {
+      startAt: raceBotStartAtMs,
+      count: raceBots.length,
+      bots: raceBots.map(({ userId, name, progress, done, penaltyMs, x, y, isShip, deaths, jumps, collisions, lastJumpX, lastJumpTargetX }) => ({
+        userId,
+        name,
+        progress,
+        done,
+        penaltyMs,
+        x,
+        y,
+        isShip,
+        deaths,
+        jumps,
+        collisions,
+        lastJumpX,
+        lastJumpTargetX,
+      })),
+    };
+  },
+  startSoloBotRace() { startSoloBotRace(); },
+  advanceRaceBots(timestamp) { updateRaceBots(timestamp); },
+  racePowerState() {
+    return {
+      cosmetics: racePowerCosmetics().map((power) => power.cosmeticId),
+      slowUntil: raceEnemySlowUntilMs,
+      cooldowns: Object.fromEntries(racePowerCooldowns),
+      pending: Array.from(racePowerPending),
+      effect: racePowerFx && racePowerFx.type,
+      controls: RACE_POWER_DEFINITIONS.map(({ category, keyLabel }) => ({ category, keyLabel })),
+    };
+  },
+  setRaceCosmetic(kind) {
+    const kinds = Array.isArray(kind) ? kind : [kind];
+    const matches = (id, alias) => kinds.includes(id) || kinds.includes(alias);
+    playerShipItem = matches("ship_kunai", "kunai") ? "ship_kunai" : null;
+    playerShipData = playerShipItem ? { style: "kunai", color: "#ff643d" } : null;
+    playerTrailItem = matches("trail_shuriken", "shuriken") ? "trail_shuriken" : null;
+    playerTrailData = playerTrailItem ? { style: "shuriken", color: "#ff643d" } : null;
+    const gradientIds = [
+      ["gradient_sunset", "sunset"],
+      ["gradient_aurora", "aurora"],
+      ["gradient_deep_space", "deep_space"],
+      ["gradient_toxic_bloom", "toxic"],
+      ["gradient_candy_neon", "candy"],
+    ];
+    const effectIds = [
+      "effect_pulse",
+      "effect_spark",
+      "effect_crimson_pulse",
+      "effect_violet_spark",
+      "effect_mint_spark",
+      "effect_power_surge",
+    ];
+    const selectedGradient = gradientIds.find(([id, alias]) => matches(id, alias));
+    playerGradientItem = selectedGradient ? selectedGradient[0] : null;
+    playerGradientData = playerGradientItem
+      ? { from: "#20f5ad", to: "#738cff" }
+      : null;
+    playerEffectItem = effectIds.find((id) => kinds.includes(id)) || null;
+    playerEffectData = playerEffectItem ? { style: "pulse", color: "#44ddff" } : null;
+  },
+  activateRacePower(id) { return activateRacePower(id); },
+  markRaceStarted() { raceStartAtMs = 0; raceStartedAtMs = Date.now(); gameState = "playing"; P.dead = false; P.done = false; },
+  setRacePlayerPosition(x, y) { P.x = x; P.y = y; },
+  drawRacePowerEffect() { drawRacePowerEffect(); },
+  setRaceClient(client, user) { supabaseClient = client; authUser = user; },
   gameplayZoom() { return landscapeGameplayZoom(); },
   isCoarsePointer() { return coarsePointer; },
   startLevel(index) { startLevel(index); },
@@ -180,6 +260,26 @@ const hook = `
       arcs: (ctxCalls.arc || 0) - (before.arc || 0),
       lines: (ctxCalls.lineTo || 0) - (before.lineTo || 0),
     };
+  },
+  drawPowerCosmeticTest(active) {
+    gameState = "playing";
+    P.x = 100;
+    P.y = 100;
+    P.isShip = false;
+    P.dead = false;
+    P.rot = 0;
+    P.sizeScale = 1;
+    P.sizeFrames = active ? 60 : 0;
+    P.gravityFrames = 0;
+    P.slowTimeFrames = 0;
+    P.momentumFrames = 0;
+    P.extraJumps = 0;
+    cameraX = 0;
+    playerEffectData = { style: "power", color: "#ff8b38" };
+    trail = [];
+    const before = ctxCalls.arc || 0;
+    drawPlayer();
+    return (ctxCalls.arc || 0) - before;
   },
   setMenuPointer(point) { menuPointer = point; },
   pointerOver(x, y, w, h) { return isMenuPointerOver(x, y, w, h); },
@@ -521,5 +621,330 @@ if (shurikenDraw.lines < 14) {
   console.log("FAIL Shuriken trail cosmetic renders spinning trail shapes");
 } else console.log("ok Shuriken trail cosmetic renders spinning trail shapes");
 
-console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
-process.exit(failures ? 1 : 0);
+    G.setRaceClient({
+      channel: () => raceChannel,
+      removeChannel: () => Promise.resolve("ok"),
+    }, { id: "race-guest", user_metadata: { name: "Guest" } });
+    raceHostPowerCosmetics = ["ship_kunai", "trail_shuriken"];
+    await G.connectRaceRoom("ABCD23", false, 0);
+    await raceChannel.handlers.race_start({
+      payload: { hostId: "spoofed-host", levelIndex: 1, startInMs: 1000 },
+    });
+    if (G.raceState().active) {
+      failures++;
+      console.log("FAIL race clients reject starts from a non-host");
+    } else console.log("ok race clients reject starts from a non-host");
+    await raceChannel.handlers.race_start({
+      payload: { hostId: "race-host", levelIndex: 1, startInMs: 1000, botCount: 99 },
+    });
+    if (G.raceState().active) {
+      failures++;
+      console.log("FAIL race clients reject invalid CPU racer settings");
+    } else console.log("ok race clients reject invalid CPU racer settings");
+    await raceChannel.handlers.race_start({
+      payload: {
+        hostId: "race-host",
+        levelIndex: 1,
+        startInMs: 1000,
+        botCount: 2,
+        botDifficulty: "hard",
+      },
+    });
+    if (
+      !G.raceState().active ||
+      G.raceState().level !== 1 ||
+      G.raceState().startAt <= Date.now() ||
+      G.raceBotState().count !== 2
+    ) {
+      failures++;
+      console.log("FAIL joined race clients sync the host's CPU racer settings");
+    } else console.log("ok joined race clients sync the host's CPU racer settings");
+    G.markRaceStarted();
+    await raceChannel.handlers.race_power({
+      payload: { userId: "race-host", power: "kunai_throw", cosmeticId: "ship_kunai", x: 620, y: 120 },
+    });
+    const slowedUntil = G.racePowerState().slowUntil;
+    await raceChannel.handlers.race_power({
+      payload: { userId: "race-host", power: "aurora_flash", cosmeticId: "gradient_aurora", x: 620, y: 120 },
+    });
+    if (slowedUntil <= Date.now() || G.racePowerState().slowUntil !== slowedUntil) {
+      failures++;
+      console.log("FAIL race clients reject powers that do not match sender's equipped cosmetic");
+    } else if (G.racePowerState().effect !== "kunai_throw") {
+      failures++;
+      console.log("FAIL Kunai hit uses its own projectile effect");
+    } else console.log("ok race clients show a Kunai hit and reject mismatched cosmetic powers");
+    await raceChannel.handlers.race_power({
+      payload: {
+        userId: "race-host",
+        power: "shuriken_barrage",
+        cosmeticId: "trail_shuriken",
+        targetBotId: "race-bot-1",
+        x: 620,
+        y: 120,
+      },
+    });
+    if (G.raceBotState().bots[0].penaltyMs <= 0) {
+      failures++;
+      console.log("FAIL online race powers apply to synchronized CPU opponents");
+    } else console.log("ok online race powers apply to synchronized CPU opponents");
+    await G.leaveRaceRoom();
+    raceHostPowerCosmetics = powerCosmeticIds;
+    await G.connectRaceRoom("ABCD23", false, 0);
+    await raceChannel.handlers.race_start({
+      payload: { hostId: "race-host", levelIndex: 1, startInMs: 1000 },
+    });
+    G.markRaceStarted();
+    G.setRacePlayerPosition(640, 140);
+    const powerSpecs = [
+      ["ship_kunai", "kunai_throw"],
+      ["trail_shuriken", "shuriken_barrage"],
+      ["gradient_sunset", "sunset_flare"],
+      ["gradient_aurora", "aurora_flash"],
+      ["gradient_deep_space", "gravity_well"],
+      ["gradient_toxic_bloom", "toxic_bloom"],
+      ["gradient_candy_neon", "candy_rush"],
+      ["effect_pulse", "pulse_wave"],
+      ["effect_spark", "spark_burst"],
+      ["effect_crimson_pulse", "crimson_shockwave"],
+      ["effect_violet_spark", "violet_comet"],
+      ["effect_mint_spark", "mint_burst"],
+      ["effect_power_surge", "power_surge"],
+    ];
+    for (const [cosmeticId, power] of powerSpecs) {
+      await raceChannel.handlers.race_power({
+        payload: { userId: "race-host", power, cosmeticId, x: 620, y: 120 },
+      });
+      if (G.racePowerState().effect !== power) {
+        failures++;
+        console.log(`FAIL ${power} uses its own cosmetic power effect`);
+      } else {
+        try {
+          G.drawRacePowerEffect();
+          console.log(`ok ${power} uses its own cosmetic power effect`);
+        } catch (error) {
+          failures++;
+          console.log(`FAIL ${power} effect rendering: ${error.message}`);
+        }
+      }
+    }
+    await G.leaveRaceRoom();
+  } catch (error) {
+    failures++;
+    console.log(`FAIL multiplayer race room flow: ${error.message}`);
+  }
+  console.log(failures ? `\n${failures} FAILURES` : "\nALL PASS");
+  process.exit(failures ? 1 : 0);
+})();
+const inactivePowerArcs = G.drawPowerCosmeticTest(false);
+const activePowerArcs = G.drawPowerCosmeticTest(true);
+if (activePowerArcs <= inactivePowerArcs + 5) {
+  failures++;
+  console.log("FAIL Power Surge cosmetic activates its aura only during a power-up");
+} else console.log("ok Power Surge cosmetic activates its aura during a power-up");
+
+if (
+  G.normalizeRaceCode("ND-ABCD23") !== "ABCD23" ||
+  G.normalizeRaceCode("abc01i") !== ""
+) {
+  failures++;
+  console.log("FAIL race room codes normalize and reject ambiguous characters");
+} else console.log("ok race room codes normalize and reject ambiguous characters");
+
+const raceModal = document.getElementById("race-modal");
+raceModal.hidden = true;
+G.setScreen("main");
+G.setMenuSelection(7);
+G.menuAction();
+if (
+  raceModal.hidden ||
+  document.getElementById("race-setup").hidden ||
+  !document.getElementById("race-status").textContent.includes("Race solo against bots") ||
+  !document.getElementById("race-create").disabled
+) {
+  failures++;
+  console.log("FAIL race lobby offers solo bots without an account and gates online play");
+} else {
+  console.log("ok race lobby offers solo bots without an account and gates online play");
+}
+raceModal.hidden = true;
+
+(async () => {
+  document.getElementById("race-level").value = "0";
+  document.getElementById("race-bot-count").value = "2";
+  document.getElementById("race-bot-difficulty").value = "normal";
+  G.startSoloBotRace();
+  const soloRace = G.raceState();
+  const soloBots = G.raceBotState();
+  if (!soloRace.active || soloRace.level !== 0 || soloBots.count !== 2 || soloBots.startAt <= Date.now()) {
+    failures++;
+    console.log(`FAIL solo race starts with selected bots ${JSON.stringify({ soloRace, soloBots })}`);
+  } else console.log("ok solo race starts with the selected CPU opponents");
+  G.setRaceCosmetic("kunai");
+  G.markRaceStarted();
+  if (!(await G.activateRacePower("kunai_throw")) || G.raceBotState().bots[0].penaltyMs <= 0) {
+    failures++;
+    console.log("FAIL solo race power slows a CPU opponent");
+  } else console.log("ok solo race powers can target CPU opponents");
+  G.advanceRaceBots(soloBots.startAt + 120000);
+  const completedBots = G.raceBotState();
+  const botWinner = completedBots.bots.find((bot) => bot.userId === G.raceState().winner);
+  if (
+    completedBots.bots.some((bot) => !bot.done || bot.progress !== 100) ||
+    !botWinner
+  ) {
+    failures++;
+    console.log("FAIL CPU racers finish and announce the bot winner");
+  } else console.log("ok CPU racers finish and announce the bot winner");
+  let obstacleAwareBotsPass = true;
+  for (let levelIndex = 0; levelIndex < 4; levelIndex++) {
+    for (const difficulty of ["easy", "normal", "hard"]) {
+      document.getElementById("race-level").value = String(levelIndex);
+      document.getElementById("race-bot-count").value = "3";
+      document.getElementById("race-bot-difficulty").value = difficulty;
+      G.startSoloBotRace();
+      const bots = G.raceBotState();
+      G.advanceRaceBots(bots.startAt + 120000);
+      const results = G.raceBotState().bots;
+      if (results.some((bot) => !bot.done || bot.deaths > 0 || bot.jumps < 1)) {
+        obstacleAwareBotsPass = false;
+        const summary = results.map(({ userId, done, deaths, jumps, collisions }) => ({
+          userId, done, deaths, jumps, lastCollision: collisions[collisions.length - 1],
+        }));
+        console.log(`FAIL obstacle-aware CPU race on level ${levelIndex + 1} (${difficulty}) ${JSON.stringify(summary)}`);
+      }
+    }
+  }
+  if (!obstacleAwareBotsPass) failures++;
+  else console.log("ok CPU racers jump over hazards and finish all built-in levels without collisions");
+  document.getElementById("race-bot-count").value = "2";
+  G.startSoloBotRace();
+  await G.leaveRaceRoom();
+
+  const raceMessages = [];
+  let raceHostPowerCosmetics = ["ship_kunai"];
+  const raceChannel = {
+    handlers: {},
+    on(_type, filter, callback) {
+      this.handlers[filter.event] = callback;
+      return this;
+    },
+    subscribe(callback) {
+      callback("SUBSCRIBED");
+      return this;
+    },
+    track() {
+      return Promise.resolve("ok");
+    },
+    presenceState() {
+      return {
+        "race-host": [{ name: "Host", host: true, levelIndex: 1, powerCosmetics: raceHostPowerCosmetics }],
+        "race-guest": [{ name: "Guest", host: false, powerCosmetics: ["gradient_aurora"] }],
+      };
+    },
+    send(message) {
+      raceMessages.push(message);
+      return Promise.resolve("ok");
+    },
+  };
+  const powerCosmeticIds = [
+    "ship_kunai",
+    "trail_shuriken",
+    "gradient_sunset",
+    "gradient_aurora",
+    "gradient_deep_space",
+    "gradient_toxic_bloom",
+    "gradient_candy_neon",
+    "effect_pulse",
+    "effect_spark",
+    "effect_crimson_pulse",
+    "effect_violet_spark",
+    "effect_mint_spark",
+    "effect_power_surge",
+  ];
+  for (const cosmeticId of powerCosmeticIds) {
+    G.setRaceCosmetic(cosmeticId);
+    if (!G.racePowerState().cosmetics.includes(cosmeticId)) {
+      failures++;
+      console.log(`FAIL ${cosmeticId} unlocks its themed race power`);
+    }
+  }
+  if (!failures) console.log("ok all shop cosmetics unlock their themed race powers");
+  const controlCategories = new Map();
+  for (const control of G.racePowerState().controls) {
+    const categories = controlCategories.get(control.keyLabel) || new Set();
+    categories.add(control.category);
+    controlCategories.set(control.keyLabel, categories);
+  }
+  if (Array.from(controlCategories.values()).some((categories) => categories.size > 1)) {
+    failures++;
+    console.log("FAIL race power keyboard controls are shared across cosmetic categories");
+  } else console.log("ok race power keyboard controls are distinct by cosmetic category");
+
+  G.setRaceCosmetic("none");
+  if (G.racePowerState().cosmetics.length) {
+    failures++;
+    console.log("FAIL race power stays locked without an eligible equipped cosmetic");
+  } else console.log("ok race power stays locked without an eligible equipped cosmetic");
+  G.setRaceCosmetic("aurora");
+  if (!G.racePowerState().cosmetics.includes("gradient_aurora")) {
+    failures++;
+    console.log("FAIL Aurora Gradient unlocks the race power");
+  } else console.log("ok Aurora Gradient unlocks the race power");
+  G.setRaceCosmetic("shuriken");
+  if (!G.racePowerState().cosmetics.includes("trail_shuriken")) {
+    failures++;
+    console.log("FAIL Shuriken Trail unlocks its own race power");
+  } else console.log("ok Shuriken Trail unlocks its own race power");
+  G.setRaceCosmetic("toxic");
+  if (!G.racePowerState().cosmetics.includes("gradient_toxic_bloom")) {
+    failures++;
+    console.log("FAIL Toxic Bloom unlocks its own race power");
+  } else console.log("ok Toxic Bloom unlocks its own race power");
+  G.setRaceCosmetic("kunai");
+  G.setRaceClient({
+    channel: () => raceChannel,
+    removeChannel: () => Promise.resolve("ok"),
+  }, { id: "race-host", user_metadata: { name: "Host" } });
+  try {
+    await G.connectRaceRoom("ABCD23", true, 1);
+    await G.startRaceFromLobby();
+    const start = raceMessages.find((message) => message.event === "race_start");
+    const state = G.raceState();
+    if (!start || start.payload.startInMs !== 5000 || start.payload.botCount !== 2 || !state.active || state.level !== 1 || state.startAt <= Date.now()) {
+      failures++;
+      console.log(`FAIL multiplayer race room broadcasts a synchronized start ${JSON.stringify({ start, state })}`);
+    } else console.log("ok multiplayer race room broadcasts a synchronized start");
+    const powerCountBefore = raceMessages.filter((message) => message.event === "race_power").length;
+    if (await G.activateRacePower("kunai_throw")) {
+      failures++;
+      console.log("FAIL race power remains unavailable during the countdown");
+    } else console.log("ok race power remains unavailable during the countdown");
+    G.markRaceStarted();
+    G.setRaceCosmetic(["kunai", "shuriken", "toxic", "aurora"]);
+    const powerSent = await G.activateRacePower("kunai_throw");
+    const powerMessage = raceMessages.find((message) => message.event === "race_power");
+    const kunaiEffect = G.racePowerState().effect;
+    const independentPowerSent = await G.activateRacePower("shuriken_barrage");
+    const cooldownBlocked = await G.activateRacePower("kunai_throw");
+    const independentCooldownBlocked = await G.activateRacePower("shuriken_barrage");
+    if (
+      !powerSent ||
+      !powerMessage ||
+      powerMessage.payload.cosmeticId !== "ship_kunai" ||
+      powerMessage.payload.power !== "kunai_throw" ||
+      kunaiEffect !== "kunai_throw" ||
+      raceMessages.filter((message) => message.event === "race_power").length !== powerCountBefore + 2 ||
+      !independentPowerSent ||
+      cooldownBlocked ||
+      independentCooldownBlocked ||
+      Math.abs((G.racePowerState().cooldowns.shuriken_barrage - G.racePowerState().cooldowns.kunai_throw) + 3000) > 1000
+    ) {
+      failures++;
+      console.log("FAIL equipped cosmetic powers have independent cooldowns");
+    } else console.log("ok equipped cosmetic powers have independent cooldowns");
+    await G.leaveRaceRoom();
+    if (G.raceState().active) {
+      failures++;
+      console.log("FAIL leaving a race room clears multiplayer state");
+    } else console.log("ok leaving a race room clears multiplayer state");

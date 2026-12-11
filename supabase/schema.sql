@@ -636,6 +636,8 @@ insert into public.shop_items (item_id, title, item_type, price, item_data) valu
    '{"color":"#b58aff","style":"spark"}'::jsonb),
   ('effect_mint_spark', 'Mint Spark', 'effect', 600,
    '{"color":"#62ffd2","style":"spark"}'::jsonb),
+  ('effect_power_surge', 'Power Surge', 'effect', 750,
+   '{"color":"#ff8b38","style":"power"}'::jsonb),
   ('ship_kunai', 'Kunai', 'ship', 800,
    '{"style":"kunai","color":"#ff643d"}'::jsonb),
   ('trail_shuriken', 'Shuriken Trail', 'trail', 700,

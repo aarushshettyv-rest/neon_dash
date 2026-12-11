@@ -542,7 +542,7 @@
               : "#44ddff";
         preview.style.setProperty("--item-color", color);
         preview.classList.add("community-item-preview-effect");
-        const previewGlyphs = { spark: "✦", pulse: "●", kunai: "🗡", shuriken: "✥" };
+        const previewGlyphs = { spark: "✦", pulse: "●", power: "⚡", kunai: "🗡", shuriken: "✥" };
         if (item.item_type === "ship") preview.classList.add("community-item-preview-ship");
         if (item.item_type === "trail") preview.classList.add("community-item-preview-trail");
         node(preview, "span", previewGlyphs[itemData.style] || "●");
