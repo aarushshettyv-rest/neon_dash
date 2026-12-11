@@ -1,16 +1,14 @@
 # Neon Dash
 
-A neon rhythm platformer built with vanilla JavaScript and HTML5 Canvas. No frameworks or build step — just open `index.html`. Playable as a website, installable PWA, and as a Discord Activity with Rich Presence.
+A neon rhythm platformer built with vanilla JavaScript and HTML5 Canvas. No frameworks, bundler, or build step; serve the project files from a static web server. Playable as a website, installable PWA, and as a Discord Activity with Rich Presence.
 
 ## Play
 
 ```bash
 # Any static server works, e.g.:
-python3 -m http.server 8000
+python -m http.server 8000
 # then open http://localhost:8000
 ```
-
-Or simply open `index.html` directly in a browser.
 
 ### Windows desktop app
 
@@ -44,11 +42,13 @@ The desktop app shows live Discord Rich Presence (level, attempt, progress) via 
 - Spike and block obstacles with forgiving hitboxes
 - Multiple speed zones (slow / normal / fast / very fast)
 - Practice mode with checkpoints
+- Race mode against configurable CPU bots or other signed-in players in online rooms
 - Level editor with save/load, undo, play-testing, `.ndcl` custom-level import/export, and portals for size, bounce, gravity, double-jump, slow-time, and momentum; saved custom levels are available from **Play**
 - Player settings for username, icon shape, preset or custom color, ghost visibility, and separate music/SFX volume adjustable in 25% steps
-- Supabase account sign-in with email/password and Discord OAuth, plus cloud saves for progress, profile, and saved custom levels; Google sign-in is marked as coming soon
-- Player Hub with private-by-default searchable profiles, online presence, progress, badges, social links, and equipped cosmetics
+- Supabase account sign-in with email/password, passkeys, and configured Google/Discord OAuth, plus cloud saves for progress, profile, and saved custom levels; Discord Activity users can sign in with their account UUID and password
+- Player Hub with profiles (private by default, searchable when public), friend requests, online presence, progress, badges, optional social links, and equipped cosmetics
 - Achievement board, orb-priced cosmetic shop, single-use promo redemption, and bounded community `.ndcl` hosting
+- Signed-in bug reports and community-level reporting/moderation
 - Discord Activity mode: Rich Presence (level, attempt, progress) and an invite dialog when launched inside Discord; gracefully disabled on the open web
 - Installable PWA with offline play for built-in levels (manifest, service worker, icons); an **Install app** button in Settings triggers the browser install prompt
 - Community menu with an embedded Discord server widget for joining the community
@@ -109,6 +109,12 @@ Inside Discord Activities, use the account UUID with the account's existing pass
 ### Community backend setup
 
 Run the updated `supabase/schema.sql` in the Supabase SQL Editor before using the Player Hub or accepting scores. It creates private-by-default profiles, server-owned orb balances and item purchases, hashed promo-code redemption, online presence, public hosted-level RPCs, report-based level moderation, and a service-role-only score submission function. To grant yourself moderation access, find your user UUID under Supabase Authentication → Users and run `insert into public.community_moderators (user_id) values ('YOUR-AUTH-USER-UUID') on conflict do nothing;` in the SQL Editor. The moderation tab appears for users listed in that table; hiding/restoring a level resolves its pending reports while retaining report history. Orbs are obtained through promo codes; no real-money orb purchase option is shown in the shop. Generate high-entropy promo codes privately and insert only their SHA-256 hashes with the service role; plaintext codes are never queryable from the app or stored in the repository. Achievement badges are hidden unless marked verified; automatic score-based awards remain disabled because client-submitted scores do not prove an achievement.
+
+## Privacy and community
+
+The game stores local progress, settings, editor data, and ghost replays in browser storage; signing in can additionally save game and Player Hub data to Supabase. Player profiles are private by default, while leaderboard results and published community levels are visible to other players. The game has no in-game text chat or real-money purchases. Discord Activity/Rich Presence, hCaptcha, hosting, and the externally hosted Brevo newsletter form involve their respective providers.
+
+Read the [Privacy Policy](privacy.html) for the current data details and deletion controls, and the [Terms of Service](terms.html) for account, community-content, and acceptable-use terms. If you use the newsletter form, Brevo handles the signup information you submit.
 
 ## License
 
