@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="725" height="250" viewBox="0 0 725 250" fill="none">
+  <defs>
+    <linearGradient id="background" x1="20" y1="8" x2="694" y2="251" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#080D1C"/>
+      <stop offset=".58" stop-color="#10152B"/>
+      <stop offset="1" stop-color="#24113B"/>
+    </linearGradient>
+    <linearGradient id="title" x1="52" y1="61" x2="464" y2="126" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#55F4FF"/>
+      <stop offset=".52" stop-color="#85FFD1"/>
+      <stop offset="1" stop-color="#C58BFF"/>
+    </linearGradient>
+    <linearGradient id="cube" x1="534" y1="65" x2="600" y2="132" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6FF91"/>
+      <stop offset=".48" stop-color="#4AF3FF"/>
+      <stop offset="1" stop-color="#8878FF"/>
+    </linearGradient>
+    <linearGradient id="platform" x1="340" y1="205" x2="704" y2="205" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#40F3FF" stop-opacity=".12"/>
+      <stop offset=".62" stop-color="#55F4FF"/>
+      <stop offset="1" stop-color="#C575FF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="matrix(105 0 0 91 565 112)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#44EFFF" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#44EFFF" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="34" height="34" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)">
+      <path d="M34 0H0V34" stroke="#88EFFF" stroke-opacity=".08"/>
+    </pattern>
+    <filter id="softGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="cubeGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="11" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="frame">
+      <rect width="725" height="250" rx="18"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="725" height="250" fill="url(#background)"/>
+    <rect width="725" height="250" fill="url(#grid)"/>
+    <circle cx="565" cy="112" r="112" fill="url(#glow)"/>
+
+    <path d="M0 196H725" stroke="#72EFFF" stroke-opacity=".1"/>
+    <path d="M345 213H754" stroke="url(#platform)" stroke-width="4" filter="url(#softGlow)"/>
+    <path d="M362 219H760" stroke="#55F4FF" stroke-opacity=".2"/>
+    <path d="M372 225H760" stroke="#55F4FF" stroke-opacity=".1"/>
+    <path d="M408 213V250M447 213V250M486 213V250M525 213V250M564 213V250M603 213V250M642 213V250M681 213V250" stroke="#8BEAFF" stroke-opacity=".11"/>
+
+    <path d="M475 145H526" stroke="#FF71C8" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"/>
+    <path d="M446 159H513" stroke="#55F4FF" stroke-opacity=".65" stroke-width="2" stroke-linecap="round"/>
+    <path d="M419 173H507" stroke="#55F4FF" stroke-opacity=".35" stroke-width="2" stroke-linecap="round"/>
+    <path d="M472 210L489 181L506 210H472Z" fill="#FD58B8" fill-opacity=".12" stroke="#FF69C6" stroke-width="2" filter="url(#softGlow)"/>
+    <path d="M633 210L649 184L665 210H633Z" fill="#B56BFF" fill-opacity=".12" stroke="#B56BFF" stroke-width="2"/>
+
+    <g filter="url(#cubeGlow)" transform="rotate(-8 569 104)">
+      <rect x="535" y="70" width="68" height="68" fill="url(#cube)" stroke="#E4FFFF" stroke-width="2.5"/>
+      <circle cx="557" cy="95" r="6.3" fill="#F8FFFF"/>
+      <circle cx="581" cy="95" r="6.3" fill="#F8FFFF"/>
+      <circle cx="557" cy="95" r="3" fill="#10152B"/>
+      <circle cx="581" cy="95" r="3" fill="#10152B"/>
+    </g>
+    <path d="M548 60L556 47M571 52V36M594 61L605 50" stroke="#B8FFFF" stroke-width="2" stroke-linecap="round" opacity=".8"/>
+    <circle cx="621" cy="83" r="3" fill="#F6FF91"/>
+    <circle cx="519" cy="83" r="2" fill="#FF71C8"/>
+    <circle cx="616" cy="150" r="2.5" fill="#55F4FF"/>
+
+    <text x="48" y="101" fill="url(#title)" font-family="Arial, Helvetica, sans-serif" font-size="48" font-weight="900" letter-spacing="2">NEON DASH</text>
+    <path d="M50 119H380" stroke="#55F4FF" stroke-opacity=".55" stroke-width="2"/>
+    <text x="52" y="151" fill="#F5F7FF" font-family="Arial, Helvetica, sans-serif" font-size="17" font-weight="700" letter-spacing="2.5">DASH. JUMP. OWN THE NIGHT.</text>
+    <text x="52" y="178" fill="#AEB8D0" font-family="Arial, Helvetica, sans-serif" font-size="13" letter-spacing=".5">Race through neon worlds. Make every run count.</text>
+
+    <rect x="51" y="195" width="121" height="34" rx="17" fill="#43F3C1"/>
+    <path d="M68 205L68 219L80 212L68 205Z" fill="#07111D"/>
+    <text x="91" y="217" fill="#07111D" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="800" letter-spacing="1">PLAY NOW</text>
+    <text x="190" y="217" fill="#8D99B2" font-family="Arial, Helvetica, sans-serif" font-size="11" letter-spacing="1">FREE TO PLAY</text>
+
+    <rect x=".75" y=".75" width="723.5" height="248.5" rx="17.25" stroke="#90EFFF" stroke-opacity=".33" stroke-width="1.5"/>
+  </g>
+</svg>
