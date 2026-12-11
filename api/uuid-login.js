@@ -26,6 +26,30 @@ function attemptPasswordSignIn(baseUrl, anonKey, email, password, captchaToken) 
   });
 }
 
+async function respondToPasswordSignInFailure(res, response) {
+  const payload = await response.json();
+  const errorCode =
+    payload && typeof payload.error_code === "string" ? payload.error_code : "";
+  const errorMessage =
+    payload && typeof payload.msg === "string"
+      ? payload.msg
+      : payload && typeof payload.message === "string"
+        ? payload.message
+        : "";
+  console.warn(
+    "[uuid-login] Supabase password sign-in rejected:",
+    response.status,
+    errorCode || "unknown"
+  );
+  if (errorCode === "captcha_failed" || /captcha/i.test(errorMessage)) {
+    return respond(res, 400, { error: "hCaptcha verification failed; complete a new challenge" });
+  }
+  if (/invalid api key/i.test(errorMessage)) {
+    return respond(res, 503, { error: "UUID sign-in server has an invalid Supabase API key" });
+  }
+  return respond(res, 401, INVALID_CREDENTIALS);
+}
+
 module.exports = async function handler(req, res) {
   if (!applyCors(req, res)) {
     return respond(res, 403, { error: "origin not allowed" });
@@ -88,6 +112,7 @@ module.exports = async function handler(req, res) {
     return respond(res, 502, { error: "UUID sign-in is temporarily unavailable" });
   }
   if (!user || user.id !== userId || typeof user.email !== "string" || !user.email) {
+    console.warn("[uuid-login] UUID lookup did not match a Supabase user");
     try {
       const authResponse = await attemptPasswordSignIn(
         baseUrl,
@@ -103,6 +128,7 @@ module.exports = async function handler(req, res) {
         console.error("[uuid-login] Supabase password sign-in failed:", authResponse.status);
         return respond(res, 503, { error: "UUID sign-in is temporarily unavailable" });
       }
+      if (!authResponse.ok) return await respondToPasswordSignInFailure(res, authResponse);
     } catch (error) {
       console.error("[uuid-login] Supabase password sign-in failed:", error.message);
       return respond(res, 502, { error: "UUID sign-in is temporarily unavailable" });
@@ -125,7 +151,7 @@ module.exports = async function handler(req, res) {
       console.error("[uuid-login] Supabase password sign-in failed:", authResponse.status);
       return respond(res, 503, { error: "UUID sign-in is temporarily unavailable" });
     }
-    if (!authResponse.ok) return respond(res, 401, INVALID_CREDENTIALS);
+    if (!authResponse.ok) return await respondToPasswordSignInFailure(res, authResponse);
 
     const session = await authResponse.json();
     if (

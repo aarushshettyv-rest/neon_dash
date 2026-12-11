@@ -2101,9 +2101,24 @@ function configureAuthCaptcha() {
   }
 }
 
+function supabaseUnavailableMessage() {
+  if (window.location && window.location.protocol === "file:") {
+    return "Open Neon Dash from its hosted URL or a local HTTP server; file URLs cannot sign in.";
+  }
+  const config = window.GD_SUPABASE_CONFIG;
+  if (!config || !config.url || !config.anonKey) {
+    return "Supabase config did not load. Check supabase-config.js and reload.";
+  }
+  if (!window.supabase || typeof window.supabase.createClient !== "function") {
+    return "Supabase library did not load. Check your connection and reload.";
+  }
+  if (accountMessage.startsWith("Supabase setup failed:")) return accountMessage;
+  return "Supabase is unavailable. Reload the page; check the browser console if this continues.";
+}
+
 function openEmailAuth(mode) {
   if (!supabaseClient) {
-    showAccountMessage("Configure Supabase in supabase-config.js first");
+    showAccountMessage(supabaseUnavailableMessage());
     return;
   }
   const modal = document.getElementById("auth-modal");
@@ -2155,7 +2170,9 @@ function openEmailAuth(mode) {
 
 function openPasskeyAuth() {
   if (!supabaseClient || isDiscordActivityContext()) {
-    showAccountMessage("Passkey sign-in is unavailable here");
+    showAccountMessage(
+      isDiscordActivityContext() ? "Passkey sign-in is unavailable here" : supabaseUnavailableMessage()
+    );
     return;
   }
   const modal = document.getElementById("auth-modal");
@@ -2191,7 +2208,11 @@ function openPasskeyAuth() {
 
 async function submitEmailAuth(event) {
   event.preventDefault();
-  if (!supabaseClient) return;
+  if (!supabaseClient) {
+    const errorEl = document.getElementById("auth-error");
+    if (errorEl) errorEl.textContent = supabaseUnavailableMessage();
+    return;
+  }
   const email = document.getElementById("auth-email").value.trim();
   const password = document.getElementById("auth-password").value;
   const errorEl = document.getElementById("auth-error");
@@ -2261,7 +2282,7 @@ async function submitEmailAuth(event) {
 
 async function signInWithOAuthProvider(provider, providerName) {
   if (!supabaseClient) {
-    showAccountMessage("Configure Supabase in supabase-config.js first");
+    showAccountMessage(supabaseUnavailableMessage());
     return;
   }
   try {
@@ -2785,6 +2806,7 @@ const P = {
   gravityFrames: 0,
   slowTimeFrames: 0,
   momentumFrames: 0,
+  powerFlashFrames: 0,
   momentumBaseSpeed: BASE_SPEED,
   dead: false,
   done: false,
@@ -2806,7 +2828,6 @@ function playerFillStyle(ctx, x1, y1, x2, y2) {
     return gradient;
   }
   return playerColor;
-  powerFlashFrames: 0,
 }
 
 function setPlayerSize(scale) {
@@ -2847,12 +2868,14 @@ function activatePowerPortal(portal, size) {
     P.momentumBaseSpeed = P.speed;
   }
   else return;
+  P.powerFlashFrames = 45;
   portal._hit = true;
 }
 
 function advancePortalEffects() {
   const timeScale = P.slowTimeFrames > 0 ? 0.55 : 1;
   if (P.slowTimeFrames > 0) P.slowTimeFrames--;
+  if (P.powerFlashFrames > 0) P.powerFlashFrames--;
   if (P.sizeFrames > 0) {
     P.sizeFrames--;
     if (P.sizeFrames === 0) setPlayerSize(1);
@@ -2868,14 +2891,12 @@ function advancePortalEffects() {
       heldKeys.KeyD;
     const brake =
       momentumControl === "brake" ||
-  P.powerFlashFrames = 45;
       heldKeys.ArrowLeft ||
       heldKeys.KeyA;
     if (accelerate && !brake) P.speed = Math.min(SPEEDS.veryfast, P.speed + 0.06);
     else if (brake && !accelerate) P.speed = Math.max(SPEEDS.slow, P.speed - 0.08);
     else P.speed += (P.momentumBaseSpeed - P.speed) * 0.035;
     P.momentumFrames--;
-  if (P.powerFlashFrames > 0) P.powerFlashFrames--;
     if (P.momentumFrames === 0) P.speed = P.momentumBaseSpeed;
   }
   return timeScale;
@@ -3005,6 +3026,11 @@ window.addEventListener("keydown", (e) => {
     if (e.code === "Escape") window.NDCommunity.close();
     return;
   }
+  const raceModal = raceElement("race-modal");
+  if (raceModal && !raceModal.hidden) {
+    if (e.code === "Escape") raceElement("race-close").click();
+    return;
+  }
   const c = e.code;
   if (gameState === "editor") {
     if (c === "Escape") {
@@ -3026,11 +3052,6 @@ window.addEventListener("keydown", (e) => {
     }
     if (c.startsWith("Digit")) {
       const n = Number(c.slice(5));
-  const raceModal = raceElement("race-modal");
-  if (raceModal && !raceModal.hidden) {
-    if (e.code === "Escape") raceElement("race-close").click();
-    return;
-  }
       if (n >= 1 && n <= ED_TOOLS.length) edTool = ED_TOOLS[n - 1].id;
     }
     if (c === "BracketLeft" || c === "BracketRight") {
@@ -3039,6 +3060,14 @@ window.addEventListener("keydown", (e) => {
       edTool = ED_TOOLS[(idx + dir + ED_TOOLS.length) % ED_TOOLS.length].id;
     }
     return;
+  }
+  if (raceMode) {
+    const power = racePowerCosmetics().find((item) => item.key === c);
+    if (power) {
+      e.preventDefault();
+      activateRacePower(power.id);
+      return;
+    }
   }
   if (c === "Space" || c === "ArrowUp" || c === "KeyW") iDown(e);
   if (c === "KeyF") {
@@ -3061,19 +3090,15 @@ window.addEventListener("keydown", (e) => {
       }
       return;
     }
-  if (raceMode) {
-    const power = racePowerCosmetics().find((item) => item.key === c);
-    if (power) {
-      e.preventDefault();
-      activateRacePower(power.id);
-      return;
-    }
-  }
     if (editorTesting && (gameState === "playing" || gameState === "paused" || gameState === "dead" || gameState === "complete")) {
       returnToEditor();
       return;
     }
     if (gameState === "playing" || gameState === "paused" || gameState === "dead") {
+      goToMenu();
+      return;
+    }
+    if (gameState === "complete" && raceMode) {
       goToMenu();
       return;
     }
@@ -3098,10 +3123,6 @@ window.addEventListener("keydown", (e) => {
   if (c === "KeyP") {
     if (gameState === "playing") gameState = "paused";
     else if (gameState === "paused") gameState = "playing";
-    if (gameState === "complete" && raceMode) {
-      goToMenu();
-      return;
-    }
   }
   if (c === "KeyM") muted = !muted;
 
@@ -3166,6 +3187,21 @@ function tapHandler(x, y, touchId) {
     else goToMenu();
     return;
   }
+  if (gameState === "playing" && raceMode) {
+    const powers = racePowerCosmetics();
+    for (let index = 0; index < powers.length; index++) {
+      const button = racePowerButtonRect(index);
+      if (
+        x >= button.x &&
+        x <= button.x + button.w &&
+        y >= button.y &&
+        y <= button.y + button.h
+      ) {
+        activateRacePower(powers[index].id);
+        return;
+      }
+    }
+  }
   if (gameState === "paused") {
     const button = pauseCheckpointButton();
     if (
@@ -3187,21 +3223,6 @@ function tapHandler(x, y, touchId) {
       else goToMenu();
       return;
     }
-  if (gameState === "playing" && raceMode) {
-    const powers = racePowerCosmetics();
-    for (let index = 0; index < powers.length; index++) {
-      const button = racePowerButtonRect(index);
-      if (
-        x >= button.x &&
-        x <= button.x + button.w &&
-        y >= button.y &&
-        y <= button.y + button.h
-      ) {
-        activateRacePower(powers[index].id);
-        return;
-      }
-    }
-  }
     gameState = "playing";
     return;
   }
@@ -3424,6 +3445,7 @@ function toggleFullscreen() {
 document.addEventListener("fullscreenchange", () => onViewport());
 
 function goToMenu() {
+  if (raceChannel || raceMode) leaveRaceRoom();
   gameState = "menu";
   menuScreen = "main";
   menuSel = 0;
@@ -3445,7 +3467,6 @@ function applyAudioSettings() {
   const time = ac.currentTime;
   if (musicGain) musicGain.gain.setTargetAtTime(musicVolume, time, 0.02);
   if (sfxGain) sfxGain.gain.setTargetAtTime(sfxVolume, time, 0.02);
-  if (raceChannel || raceMode) leaveRaceRoom();
 }
 
 function initAudio() {
@@ -4386,6 +4407,7 @@ function beginRankedReplay() {
   lastRankedReplay = null;
   if (
     !replayFormat ||
+    raceMode ||
     practiceMode ||
     editorTesting ||
     !Number.isInteger(currentLevelIdx) ||
@@ -4407,7 +4429,6 @@ function recordRankedReplayFrame() {
   }
   if (!replayFormat.recordFrame(rankedReplayRecorder, mask)) {
     rankedReplayRecorder = null;
-    raceMode ||
   }
 }
 
@@ -4496,6 +4517,10 @@ function win() {
   finishGhostRun(true);
   P.done = true;
   gameState = "complete";
+  if (raceMode && !raceWinnerId) {
+    raceWinnerId = raceLocalPlayerId();
+    raceWinnerName = racePlayerName();
+  }
   bestProg[currentLevelIdx] = 100;
   save();
   if (!raceMode) submitLeaderboardScore(currentLevelIdx, rankedReplay);
@@ -4512,6 +4537,11 @@ function win() {
 function update() {
   if (gameState !== "playing" || P.dead || P.done) return;
   if (!levelData) return;
+  if (raceMode && raceStartAtMs) {
+    if (Date.now() < raceStartAtMs) return;
+    raceStartedAtMs = raceStartAtMs;
+    raceStartAtMs = 0;
+  }
   recordRankedReplayFrame();
   let pSize = playerSize();
   const portalTimeScale = advancePortalEffects();
@@ -4519,10 +4549,6 @@ function update() {
   const timeScale = portalTimeScale * (enemySlowActive ? RACE_SLOW_TIME_SCALE : 1);
 
   recentPlayerStates.push(
-  if (raceMode && !raceWinnerId) {
-    raceWinnerId = raceLocalPlayerId();
-    raceWinnerName = racePlayerName();
-  }
     playerCheckpointSnapshot(P.x, P.y, P.isShip, P.speed, P.grounded)
   );
   if (recentPlayerStates.length > 36) recentPlayerStates.shift();
@@ -4539,11 +4565,6 @@ function update() {
   for (let i = trail.length - 1; i >= 0; i--) {
     trail[i].life -= 0.06;
     if (trail[i].life <= 0) trail.splice(i, 1);
-  if (raceMode && raceStartAtMs) {
-    if (Date.now() < raceStartAtMs) return;
-    raceStartedAtMs = raceStartAtMs;
-    raceStartAtMs = 0;
-  }
   }
 
   // Practice checkpoints remember mode, height, and speed.
@@ -6371,6 +6392,7 @@ function drawMenu() {
       { label: "\u263E  Community", col: "#5865F2" },
       { label: "Account", col: "#ffd43b" },
       { label: "Players / Shop", col: "#44ddff" },
+      { label: "Race Mode", col: "#ff66cc" },
     ];
     const bh = compact
       ? items.length > 6
@@ -6392,7 +6414,6 @@ function drawMenu() {
 
     items.forEach((it, i) => {
       const enter = menuEnter(i);
-      { label: "Race Mode", col: "#ff66cc" },
       const by = top + i * gap + (1 - enter) * 18;
       const hov = menuSel === i || isMenuPointerOver(bx, by, bw, bh);
       ctx.save();
@@ -8063,6 +8084,8 @@ const MAX_SIMULATION_STEPS = 5;
 
 function simulateFrame() {
   if (gameState === "playing") update();
+  if (raceMode) updateRaceBots();
+  if (raceMode) sendRaceState();
   if (gameState !== "menu" && gameState !== "editor") updateParticles();
   inputJustDown = false;
 }
@@ -8084,8 +8107,6 @@ function frame() {
     drawMenu();
   } else if (gameState === "editor") {
     drawEditor();
-  if (raceMode) updateRaceBots();
-  if (raceMode) sendRaceState();
   } else {
     ctx.save();
     const zoom = landscapeGameplayZoom();
@@ -8101,9 +8122,12 @@ function frame() {
     drawGroundAndCeil();
     drawObs();
     drawPlayer();
+    drawRaceOpponents();
+    drawRacePowerEffect();
     drawParticles();
     ctx.restore();
     drawHUD();
+    drawRaceHUD();
     if (gameState === "dead") drawDeath();
     if (gameState === "complete") drawWin();
   }
@@ -8122,12 +8146,9 @@ function drawDiscordBadge() {
   } else {
   label =
     discordState === "ready"
-    drawRaceOpponents();
-    drawRacePowerEffect();
       ? discordAuthed
         ? discordPresenceError
           ? "Discord connected • presence failed"
-    drawRaceHUD();
           : discordPresenceOk
             ? "Discord • " + discordPresenceStored.slice(0, 30)
             : "Discord connected • authed"

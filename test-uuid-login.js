@@ -116,6 +116,56 @@ async function run() {
       JSON.parse(requests[1].options.body).email,
       "uuid-login-invalid@invalid.example"
     );
+
+    global.fetch = async (url) => {
+      if (url.includes("/admin/users/")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ user: { id: uuid, email: "private@example.test" } }),
+        };
+      }
+      return {
+        ok: false,
+        status: 400,
+        json: async () => ({ error_code: "captcha_failed", msg: "captcha verification failed" }),
+      };
+    };
+    const captchaFailure = responseStub();
+    await handler({
+      method: "POST",
+      headers: { origin: allowedOrigin },
+      body: { userId: uuid, password: "private-password", captchaToken: "captcha" },
+    }, captchaFailure);
+    assert.equal(captchaFailure.statusCode, 400);
+    assert.deepEqual(captchaFailure.body, {
+      error: "hCaptcha verification failed; complete a new challenge",
+    });
+
+    global.fetch = async (url) => {
+      if (url.includes("/admin/users/")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ user: { id: uuid, email: "private@example.test" } }),
+        };
+      }
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ msg: "Invalid API key" }),
+      };
+    };
+    const invalidApiKey = responseStub();
+    await handler({
+      method: "POST",
+      headers: { origin: allowedOrigin },
+      body: { userId: uuid, password: "private-password", captchaToken: "captcha" },
+    }, invalidApiKey);
+    assert.equal(invalidApiKey.statusCode, 503);
+    assert.deepEqual(invalidApiKey.body, {
+      error: "UUID sign-in server has an invalid Supabase API key",
+    });
   } finally {
     global.fetch = originalFetch;
     envKeys.forEach((key, index) => {
