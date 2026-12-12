@@ -78,7 +78,7 @@
         <label for="race-bot-difficulty">Bot difficulty</label>
         <select id="race-bot-difficulty">
           <option value="easy">Easy</option>
-          <option value="normal" selected>Normal</option>
+          <option value="medium" selected>Medium</option>
           <option value="hard">Hard</option>
         </select>
         <button id="race-vs-bots" type="button">Race vs Bots</button>
@@ -107,7 +107,7 @@
     <iframe src="https://discord.com/widget?id=1574346031733276773&theme=dark" width="350" height="500" allowtransparency="true" frameborder="0" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts" loading="lazy"></iframe>
   </div>
   <input id="level-file-input" type="file" accept=".ndcl,application/json" hidden>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.105.0"></script>
+  <script src="vendor/supabase-js-2.105.0.js"></script>
   <script>
     window.onHCaptchaApiLoad = () => window.dispatchEvent(new Event("hcaptcha-ready"));
   </script>
@@ -122,9 +122,9 @@
     }
   </script>
   <script src="supabase-config.js?v=11"></script>
-  <script src="replay-format.js?v=1"></script>
+  <script src="replay-format.js?v=2"></script>
   <script src="demonic-saw.js?v=1"></script>
   <script src="community.js?v=8"></script>
-  <script src="game.js?v=39"></script>
+  <script src="game.js?v=42"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ assert.equal(replay.recordFrame(recorder, 0), true);
 
 const encoded = replay.finish(recorder);
 assert.deepEqual(encoded, {
-  version: 1,
+  version: 2,
   initialJumpHeld: true,
   frames: 4,
   runs: [[1, 2], [3, 1], [0, 1]],
@@ -20,7 +20,7 @@ assert.deepEqual(encoded, {
 assert.equal(replay.isValid(encoded), true);
 
 for (const invalid of [
-  { ...encoded, version: 2 },
+  { ...encoded, version: 1 },
   { ...encoded, frames: 3 },
   { ...encoded, extra: true },
   { ...encoded, runs: [[8, 4]] },

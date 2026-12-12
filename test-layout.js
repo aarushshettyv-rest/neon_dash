@@ -135,6 +135,7 @@ const hook = `
   },
   worldPoint(x, y) { return worldPoint(x, y); },
   draw() { drawMenu(); },
+  menuClickAt(x, y) { menuClickAt(x, y); },
   setScreen(s) { menuScreen = s; menuAnimScreen = ""; menuAnimStart = 0; },
   get screen() { return menuScreen; },
   get btns() { return menuBtns; },
@@ -142,6 +143,42 @@ const hook = `
   get levels() { return levels; },
   get gameState() { return gameState; },
   builtLevelNames() { return makeLevels().map((level) => level.name); },
+  builtLevelDetails() {
+    return makeLevels().map((level) => ({
+      name: level.name,
+      category: levelCategoryOf(level),
+      speedScale: level.speedScale || 1,
+      coinCount: level.obs.filter((obstacle) => obstacle.type === "coin").length,
+      obstacleTypes: Array.from(new Set(level.obs.map((obstacle) => obstacle.type))),
+      speedZones: level.obs.filter((obstacle) => obstacle.type === "speedP").length,
+    }));
+  },
+  levelMovementTest(levelIndex) {
+    levelData = makeLevels()[levelIndex];
+    gameState = "playing";
+    raceMode = false;
+    P.x = 250;
+    P.y = groundY - PS;
+    P.speed = BASE_SPEED;
+    P.grounded = true;
+    P.dead = false;
+    P.done = false;
+    inputHeld = false;
+    _inputWasDown = false;
+    update();
+    gameState = "menu";
+    return P.x - 250;
+  },
+  levelMenuEntries() {
+    return levelMenuEntries().map(({ level, levelIndex, customIndex }) => ({
+      name: level.name,
+      category: levelCategoryOf(level),
+      levelIndex,
+      customIndex,
+    }));
+  },
+  setLevelCategory(category) { setLevelCategory(category); },
+  raceBotPace() { return { ...RACE_BOT_PACE }; },
   setOAuthClient(client) { supabaseClient = client; },
   setAuthUser(user) { authUser = user; },
   setAuthAvailability(config, library) {
@@ -169,14 +206,19 @@ const hook = `
     return {
       startAt: raceBotStartAtMs,
       count: raceBots.length,
-      bots: raceBots.map(({ userId, name, progress, done, penaltyMs, x, y, isShip, deaths, jumps, collisions, lastJumpX, lastJumpTargetX }) => ({
+      bots: raceBots.map(({ userId, name, progress, done, dead, respawnFrames, penaltyMs, x, startX, y, speed, paceScale, isShip, deaths, jumps, collisions, lastJumpX, lastJumpTargetX }) => ({
         userId,
         name,
         progress,
         done,
+        dead,
+        respawnFrames,
         penaltyMs,
         x,
+        startX,
         y,
+        speed,
+        paceScale,
         isShip,
         deaths,
         jumps,
@@ -187,6 +229,7 @@ const hook = `
     };
   },
   startSoloBotRace() { startSoloBotRace(); },
+  setRaceBotTestLevel(obstacles, length) { levelData = { len: length, obs: obstacles }; },
   advanceRaceBots(timestamp) { updateRaceBots(timestamp); },
   racePowerState() {
     return {
@@ -314,6 +357,95 @@ if (!G.builtLevelNames().includes("Demonic-Saw")) {
   process.exitCode = 1;
 } else {
   console.log("ok Demonic-Saw is included in built-in levels");
+}
+const amateurLevels = G.builtLevelDetails().filter((level) => level.category === "amateur");
+if (
+  amateurLevels.length !== 6 ||
+  amateurLevels.some((level) =>
+    level.obstacleTypes.includes("gap") ||
+    level.obstacleTypes.includes("shipP") ||
+    level.speedZones > 0 ||
+    level.speedScale >= 1 ||
+    level.coinCount !== 3
+  )
+) {
+  console.log(`FAIL Amateur category contains six gentle levels without gaps, ship sections, or speed boosts: ${JSON.stringify(amateurLevels)}`);
+  process.exitCode = 1;
+} else console.log("ok Amateur category includes six gentle, steady-speed beginner levels");
+const levelDetails = G.builtLevelDetails();
+const hardIndex = levelDetails.findIndex((level) => level.category === "hard");
+const midLevels = levelDetails.filter((level) => level.category === "mid");
+const amateurIndex = levelDetails.findIndex((level) => level.category === "amateur");
+const hardDistance = G.levelMovementTest(hardIndex);
+const amateurDistance = G.levelMovementTest(amateurIndex);
+if (Math.abs(amateurDistance / hardDistance - 0.78) > 0.001) {
+  console.log("FAIL Amateur levels reduce the player's movement speed");
+  process.exitCode = 1;
+} else console.log("ok Amateur levels run 22% slower than Hard levels");
+const distinctiveAmateurLevels = [
+  ["Bounce Garden", "pad"],
+  ["Cloud Steps", "plat"],
+  ["Glow Trail", "orb"],
+].every(([name, obstacle]) =>
+  amateurLevels.some((level) => level.name === name && level.obstacleTypes.includes(obstacle))
+);
+if (!distinctiveAmateurLevels) {
+  console.log(`FAIL new Amateur levels offer varied mechanics: ${JSON.stringify(amateurLevels)}`);
+  process.exitCode = 1;
+} else console.log("ok new Amateur levels add bounce pads, platforms, and orbs");
+if (
+  midLevels.length !== 2 ||
+  !midLevels.some((level) => level.name === "Neon Pulse") ||
+  !midLevels.some((level) => level.name === "Rebound")
+) {
+  console.log(`FAIL Mid category contains the intended moderate built-in levels: ${JSON.stringify(midLevels)}`);
+  process.exitCode = 1;
+} else console.log("ok Mid category contains Neon Pulse and Rebound");
+G.setLevelCategory("amateur");
+const amateurEntries = G.levelMenuEntries();
+if (amateurEntries.length !== amateurLevels.length || amateurEntries.some((entry) => entry.category !== "amateur")) {
+  console.log("FAIL Amateur level selector filters to the beginner category");
+  process.exitCode = 1;
+} else console.log("ok Amateur level selector filters to beginner levels");
+G.setLevelCategory("mid");
+const midEntries = G.levelMenuEntries();
+if (
+  midEntries.length !== midLevels.length ||
+  midEntries.some((entry) => entry.category !== "mid")
+) {
+  console.log("FAIL Mid level selector filters to the moderate category");
+  process.exitCode = 1;
+} else console.log("ok Mid level selector filters to moderate levels");
+G.setScreen("levels");
+G.draw();
+const hardTab = G.btns.find((button) => button.act === 96);
+const midTab = G.btns.find((button) => button.act === 94);
+const amateurTab = G.btns.find((button) => button.act === 95);
+if (!hardTab || !midTab || !amateurTab) {
+  console.log("FAIL Hard, Mid, and Amateur level category tabs are visible");
+  process.exitCode = 1;
+} else {
+  G.menuClickAt(midTab.x + midTab.w / 2, midTab.y + midTab.h / 2);
+  if (G.levelMenuEntries().some((entry) => entry.category !== "mid")) {
+    console.log("FAIL Mid category excludes levels from other categories");
+    process.exitCode = 1;
+  } else {
+    G.draw();
+    const refreshedHardTab = G.btns.find((button) => button.act === 96);
+    G.menuClickAt(refreshedHardTab.x + refreshedHardTab.w / 2, refreshedHardTab.y + refreshedHardTab.h / 2);
+    if (G.levelMenuEntries().some((entry) => entry.category !== "hard")) {
+      console.log("FAIL Hard category excludes Mid and Amateur levels");
+      process.exitCode = 1;
+    } else {
+      G.draw();
+      const refreshedAmateurTab = G.btns.find((button) => button.act === 95);
+      G.menuClickAt(refreshedAmateurTab.x + refreshedAmateurTab.w / 2, refreshedAmateurTab.y + refreshedAmateurTab.h / 2);
+      if (G.levelMenuEntries().some((entry) => entry.category !== "amateur")) {
+        console.log("FAIL Amateur category excludes Mid and Hard levels");
+        process.exitCode = 1;
+      } else console.log("ok Hard, Mid, and Amateur categories switch independently");
+    }
+  }
 }
 
 const googleOAuthCalls = [];
@@ -678,7 +810,7 @@ raceModal.hidden = true;
 (async () => {
   document.getElementById("race-level").value = "0";
   document.getElementById("race-bot-count").value = "2";
-  document.getElementById("race-bot-difficulty").value = "normal";
+  document.getElementById("race-bot-difficulty").value = "medium";
   G.startSoloBotRace();
   const soloRace = G.raceState();
   const soloBots = G.raceBotState();
@@ -703,16 +835,27 @@ raceModal.hidden = true;
     console.log("FAIL CPU racers finish and announce the bot winner");
   } else console.log("ok CPU racers finish and announce the bot winner");
   let obstacleAwareBotsPass = true;
-  for (let levelIndex = 0; levelIndex < 4; levelIndex++) {
-    for (const difficulty of ["easy", "normal", "hard"]) {
+  const botPace = G.raceBotPace();
+  if (!(botPace.easy < botPace.medium && botPace.medium < botPace.hard && botPace.hard >= 0.99)) {
+    failures++;
+    console.log(`FAIL CPU settings do not progress from Easy to Medium to near-accurate Hard: ${JSON.stringify(botPace)}`);
+  } else console.log("ok CPU difficulties have clearly separated Easy, Medium, and near-accurate Hard pacing");
+  const builtLevelDetails = G.builtLevelDetails();
+  for (let levelIndex = 0; levelIndex < builtLevelDetails.length; levelIndex++) {
+    for (const difficulty of ["easy", "medium", "hard"]) {
       document.getElementById("race-level").value = String(levelIndex);
       document.getElementById("race-bot-count").value = "3";
       document.getElementById("race-bot-difficulty").value = difficulty;
       G.startSoloBotRace();
       const bots = G.raceBotState();
+      if (bots.bots.some((bot) => bot.paceScale !== botPace[difficulty])) {
+        failures++;
+        console.log(`FAIL ${difficulty} CPU pace is inconsistent on level ${levelIndex + 1}`);
+      }
+      if (builtLevelDetails[levelIndex].name === "Demonic-Saw") continue;
       G.advanceRaceBots(bots.startAt + 120000);
       const results = G.raceBotState().bots;
-      if (results.some((bot) => !bot.done || bot.deaths > 0 || bot.jumps < 1)) {
+      if (results.some((bot) => bot.deaths === 0 && (!bot.done || bot.jumps < 1))) {
         obstacleAwareBotsPass = false;
         const summary = results.map(({ userId, done, deaths, jumps, collisions }) => ({
           userId, done, deaths, jumps, lastCollision: collisions[collisions.length - 1],
@@ -722,7 +865,113 @@ raceModal.hidden = true;
     }
   }
   if (!obstacleAwareBotsPass) failures++;
-  else console.log("ok CPU racers jump over hazards and finish all built-in levels without collisions");
+  else console.log("ok clean CPU runs finish Hard, Mid, and Amateur levels");
+  const demonicSawIndex = builtLevelDetails.findIndex((level) => level.name === "Demonic-Saw");
+  if (demonicSawIndex >= 0) {
+    document.getElementById("race-level").value = String(demonicSawIndex);
+    document.getElementById("race-bot-count").value = "1";
+    document.getElementById("race-bot-difficulty").value = "easy";
+    G.startSoloBotRace();
+    const demonicRace = G.raceBotState();
+    const initialBot = demonicRace.bots[0];
+    let simulatedAt = demonicRace.startAt;
+    let crashedBot = null;
+    for (let frame = 0; frame < 1400; frame++) {
+      simulatedAt += 1000 / 60;
+      G.advanceRaceBots(simulatedAt);
+      const bot = G.raceBotState().bots[0];
+      if (bot.dead) {
+        crashedBot = bot;
+        break;
+      }
+    }
+    let restartedBot = crashedBot;
+    for (let frame = 0; frame < 70 && restartedBot && restartedBot.dead; frame++) {
+      simulatedAt += 1000 / 60;
+      G.advanceRaceBots(simulatedAt);
+      restartedBot = G.raceBotState().bots[0];
+    }
+    if (
+      !crashedBot ||
+      !restartedBot ||
+      restartedBot.dead ||
+      restartedBot.x !== initialBot.startX ||
+      restartedBot.progress !== 0 ||
+      restartedBot.jumps !== 0 ||
+      restartedBot.speed !== initialBot.speed ||
+      restartedBot.deaths !== 1
+    ) {
+      failures++;
+      console.log(`FAIL Easy Demonic-Saw bot fully restarts after its first collision ${JSON.stringify({
+        crashedBot,
+        restartedBot,
+        startX: initialBot.startX,
+      })}`);
+    } else console.log("ok Easy Demonic-Saw bot fully restarts after its first collision");
+  }
+  const wallX = 700;
+  document.getElementById("race-level").value = "0";
+  document.getElementById("race-bot-count").value = "1";
+  document.getElementById("race-bot-difficulty").value = "medium";
+  G.startSoloBotRace();
+  G.setRaceBotTestLevel([
+    { type: "speedP", x: 450, spd: "fast" },
+    { type: "block", x: wallX, y: 40, w: 64, h: 1000 },
+  ], 1200);
+  G.markRaceStarted();
+  const initialBot = G.raceBotState().bots[0];
+  const collisionStartAt = G.raceBotState().startAt;
+  let simulatedAt = collisionStartAt;
+  let crashedBot = null;
+  let finalCollisionBot = null;
+  for (let frame = 0; frame < 140; frame++) {
+    simulatedAt += 1000 / 60;
+    G.advanceRaceBots(simulatedAt);
+    const bot = G.raceBotState().bots[0];
+    finalCollisionBot = bot;
+    if (bot.dead) {
+      crashedBot = bot;
+      break;
+    }
+  }
+  if (
+    !crashedBot ||
+    crashedBot.deaths !== 1 ||
+    crashedBot.respawnFrames <= 0 ||
+    crashedBot.x >= wallX ||
+    crashedBot.speed <= initialBot.speed ||
+    crashedBot.collisions[crashedBot.collisions.length - 1].x !== wallX
+  ) {
+    failures++;
+    console.log(`FAIL CPU racer visibly crashes and stops at a solid obstacle ${JSON.stringify(crashedBot || finalCollisionBot)}`);
+  } else {
+    const crashX = crashedBot.x;
+    for (let frame = 0; frame < 5; frame++) {
+      simulatedAt += 1000 / 60;
+      G.advanceRaceBots(simulatedAt);
+    }
+    const stoppedBot = G.raceBotState().bots[0];
+    let recoveredBot = stoppedBot;
+    for (let frame = 0; frame < 70 && recoveredBot.dead; frame++) {
+      simulatedAt += 1000 / 60;
+      G.advanceRaceBots(simulatedAt);
+      recoveredBot = G.raceBotState().bots[0];
+    }
+    if (
+      !stoppedBot.dead ||
+      stoppedBot.x !== crashX ||
+      recoveredBot.dead ||
+      recoveredBot.x !== initialBot.startX ||
+      recoveredBot.progress !== 0 ||
+      recoveredBot.jumps !== 0 ||
+      recoveredBot.speed !== initialBot.speed ||
+      recoveredBot.isShip ||
+      recoveredBot.deaths !== 1
+    ) {
+      failures++;
+      console.log(`FAIL CPU racer pauses visibly, then fully restarts ${JSON.stringify({ stoppedBot, recoveredBot, initialBot })}`);
+    } else console.log("ok CPU racer pauses visibly on collision, then fully restarts at the start");
+  }
   document.getElementById("race-bot-count").value = "2";
   G.startSoloBotRace();
   await G.leaveRaceRoom();

@@ -93,6 +93,7 @@ let menuSel = 0;
 let menuAnimStart = 0;
 let menuAnimScreen = "";
 let levelMenuScroll = 0;
+let levelCategory = "hard";
 let practiceMode = false;
 let muted = false;
 
@@ -162,12 +163,12 @@ let racePreviousPracticeMode = false;
 let racePracticeModeCaptured = false;
 const racePlayers = new Map();
 const RACE_BOT_NAMES = ["Nova", "Byte", "Pulse"];
-const RACE_BOT_DIFFICULTIES = { easy: 1.35, normal: 1.08, hard: 0.9 };
+const RACE_BOT_PACE = { easy: 0.72, medium: 0.88, hard: 1 };
 const RACE_BOT_STEP_MS = 1000 / 60;
 let raceBots = [];
 let raceBotStartAtMs = 0;
 let raceRoomBotCount = 1;
-let raceRoomBotDifficulty = "normal";
+let raceRoomBotDifficulty = "medium";
 const RACE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const RACE_SLOW_TIME_SCALE = 0.65;
 let raceEnemySlowUntilMs = 0;
@@ -522,13 +523,14 @@ function raceLocalPlayerId() {
 
 function normalizeRaceBotSettings(count, difficulty) {
   const botCount = Number(count);
+  const normalizedDifficulty = difficulty === "normal" ? "medium" : difficulty;
   if (
     !Number.isInteger(botCount) ||
     botCount < 0 ||
     botCount > RACE_BOT_NAMES.length ||
-    !Object.prototype.hasOwnProperty.call(RACE_BOT_DIFFICULTIES, difficulty)
+    !Object.prototype.hasOwnProperty.call(RACE_BOT_PACE, normalizedDifficulty)
   ) return null;
-  return { count: botCount, difficulty };
+  return { count: botCount, difficulty: normalizedDifficulty };
 }
 
 function selectedRaceBotSettings() {
@@ -542,17 +544,22 @@ function selectedRaceBotSettings() {
 
 function createRaceBots(settings, startAtMs) {
   raceBotStartAtMs = settings.count ? startAtMs : 0;
-  const difficultyFactor = RACE_BOT_DIFFICULTIES[settings.difficulty];
+  const paceScale = RACE_BOT_PACE[settings.difficulty];
+  const levelSpeedScale = (levels[raceLevelIndex] && levels[raceLevelIndex].speedScale) || 1;
   raceBots = RACE_BOT_NAMES.slice(0, settings.count).map((name, index) => ({
     userId: `race-bot-${index + 1}`,
     name,
     isBot: true,
     x: 250 - PS * (index + 1),
+    startX: 250 - PS * (index + 1),
     y: groundY - PS,
+    startY: groundY - PS,
     vy: 0,
-    baseSpeed: BASE_SPEED,
-    speed: BASE_SPEED * Math.min(1.02, Math.max(1, 1 / (difficultyFactor * (1 + index * 0.12)))),
-    paceScale: Math.min(1.02, Math.max(1, 1 / (difficultyFactor * (1 + index * 0.12)))),
+    baseSpeed: BASE_SPEED * levelSpeedScale,
+    startBaseSpeed: BASE_SPEED * levelSpeedScale,
+    speed: BASE_SPEED * levelSpeedScale * paceScale,
+    startSpeed: BASE_SPEED * levelSpeedScale * paceScale,
+    paceScale,
     gravityScale: 1,
     sizeScale: 1,
     isShip: false,
@@ -573,7 +580,6 @@ function createRaceBots(settings, startAtMs) {
     lastSafeX: 250 - PS * (index + 1),
     lastUpdateMs: startAtMs,
     hitObstacles: new Set(),
-    finishFactor: RACE_BOT_DIFFICULTIES[settings.difficulty] * (1 + index * 0.12),
   }));
 }
 
@@ -647,6 +653,9 @@ function raceBotShouldJump(bot) {
         const top = o.type === "mover" ? o.y : o.y;
         const height = o.h;
         if (bot.y + size <= top + 2 || bot.y >= top + height - 2) return false;
+        const jumpVelocity = Math.abs(JUMP_VEL * raceBotJumpScale(bot, o));
+        const jumpHeight = (jumpVelocity * jumpVelocity) / (2 * GRAVITY * bot.gravityScale);
+        if (groundY - top > jumpHeight + size) return false;
       } else if (o.type === "saw") {
         if (groundY - (o.y + (o.r || 18)) > size * 2) return false;
       }
@@ -701,18 +710,19 @@ function raceBotActivateObjects(bot) {
     const o = levelData.obs[i];
     if (Math.abs(o.x - bot.x) > size + 30) continue;
     if (o.type === "speedP" && !bot.hitObstacles.has(i)) {
-      bot.baseSpeed = SPEEDS[o.spd] || BASE_SPEED;
-      bot.speed = Math.max(5.8, bot.baseSpeed * (bot.isShip ? 1 : bot.paceScale));
+      const levelSpeedScale = (levels[raceLevelIndex] && levels[raceLevelIndex].speedScale) || 1;
+      bot.baseSpeed = (SPEEDS[o.spd] || BASE_SPEED) * levelSpeedScale;
+      bot.speed = bot.baseSpeed * bot.paceScale;
       bot.hitObstacles.add(i);
     } else if (o.type === "shipP" && !bot.isShip && !bot.hitObstacles.has(i)) {
       bot.isShip = true;
-      bot.speed = bot.baseSpeed;
+      bot.speed = bot.baseSpeed * bot.paceScale;
       bot.vy = -6.6;
       bot.grounded = false;
       bot.hitObstacles.add(i);
     } else if (o.type === "cubeP" && bot.isShip && !bot.hitObstacles.has(i)) {
       bot.isShip = false;
-      bot.speed = Math.max(5.8, bot.baseSpeed * bot.paceScale);
+      bot.speed = bot.baseSpeed * bot.paceScale;
       bot.grounded = false;
       bot.vy = Math.min(bot.vy, 2);
       bot.hitObstacles.add(i);
@@ -804,6 +814,7 @@ function raceBotWouldCollideSoon(bot, timeMs) {
   const future = { ...bot, hitObstacles: bot.hitObstacles };
   for (let frame = 1; frame <= 10; frame++) {
     future.x += future.speed;
+    const previousY = future.y;
     future.vy += GRAVITY * future.gravityScale;
     future.y += future.vy;
     let landed = false;
@@ -813,6 +824,7 @@ function raceBotWouldCollideSoon(bot, timeMs) {
       if (future.x + size <= o.x || future.x >= o.x + o.w) continue;
       if (
         future.vy >= 0 &&
+        previousY + size <= o.y + 2 &&
         future.y + size >= o.y &&
         future.y + size <= o.y + o.h + future.vy + 2
       ) {
@@ -833,16 +845,45 @@ function raceBotWouldCollideSoon(bot, timeMs) {
   return null;
 }
 
+function resetRaceBot(bot) {
+  bot.x = bot.startX;
+  bot.y = bot.startY;
+  bot.vy = 0;
+  bot.baseSpeed = bot.startBaseSpeed;
+  bot.speed = bot.startSpeed;
+  bot.gravityScale = 1;
+  bot.sizeScale = 1;
+  bot.isShip = false;
+  bot.grounded = true;
+  bot.progress = 0;
+  bot.done = false;
+  bot.dead = false;
+  bot.jumps = 0;
+  bot.airJumpCooldown = 0;
+  bot.nextJumpScale = 0;
+  bot.lastJumpX = 0;
+  bot.lastJumpTargetX = 0;
+  bot.respawnFrames = 0;
+  bot.slowFrames = 0;
+  bot.lastSafeX = bot.startX;
+  bot.hitObstacles.clear();
+}
+
 function stepRaceBot(bot, timeMs) {
-  if (bot.done || bot.respawnFrames > 0 || bot.slowFrames > 0) {
-    if (bot.respawnFrames > 0) bot.respawnFrames--;
-    if (bot.slowFrames > 0) bot.slowFrames--;
+  if (bot.done) return;
+  if (bot.respawnFrames > 0) {
+    bot.respawnFrames--;
+    if (bot.respawnFrames === 0) resetRaceBot(bot);
+    return;
+  }
+  if (bot.slowFrames > 0) {
+    bot.slowFrames--;
     return;
   }
   if (bot.airJumpCooldown > 0) bot.airJumpCooldown--;
 
   const size = raceBotSize(bot);
-  bot.speed = Math.max(bot.speed, 5.8);
+  bot.speed = Math.max(bot.speed, 3);
   bot.x += bot.speed;
   if (raceBotShouldJump(bot)) {
     const jumpScale = bot.nextJumpScale || raceBotJumpScale(bot);
@@ -868,13 +909,19 @@ function stepRaceBot(bot, timeMs) {
     bot.y += bot.vy;
     bot.y = Math.max(CEIL_Y + 2, Math.min(groundY - size - 2, bot.y));
   } else {
+    const previousY = bot.y;
     bot.vy += GRAVITY * bot.gravityScale;
     bot.y += bot.vy;
     let onPlatform = false;
     for (const o of levelData.obs) {
       if (o.type !== "plat" && o.type !== "block") continue;
       if (bot.x + size <= o.x || bot.x >= o.x + o.w) continue;
-      if (bot.vy >= 0 && bot.y + size >= o.y && bot.y + size <= o.y + o.h + bot.vy + 2) {
+      if (
+        bot.vy >= 0 &&
+        previousY + size <= o.y + 2 &&
+        bot.y + size >= o.y &&
+        bot.y + size <= o.y + o.h + bot.vy + 2
+      ) {
         bot.y = o.y - size;
         bot.vy = 0;
         bot.grounded = true;
@@ -912,11 +959,8 @@ function stepRaceBot(bot, timeMs) {
     if (bot.collisions.length > 6) bot.collisions.shift();
     bot.penaltyMs += 900;
     bot.respawnFrames = Math.ceil(900 / RACE_BOT_STEP_MS);
-    bot.x = Math.max(250, bot.x - Math.max(150, bot.speed * 18));
-    bot.y = bot.isShip ? (groundY + CEIL_Y) / 2 - size / 2 : groundY - size;
+    bot.dead = true;
     bot.vy = 0;
-    bot.grounded = !bot.isShip;
-    bot.hitObstacles.clear();
     return;
   }
   bot.lastSafeX = bot.x;
@@ -986,7 +1030,7 @@ function updateRacePresence() {
           : [],
     });
     if (entry.host === true && entry.botCount !== undefined) {
-      const botSettings = normalizeRaceBotSettings(entry.botCount, entry.botDifficulty || "normal");
+      const botSettings = normalizeRaceBotSettings(entry.botCount, entry.botDifficulty || "medium");
       if (botSettings) {
         raceRoomBotCount = botSettings.count;
         raceRoomBotDifficulty = botSettings.difficulty;
@@ -1071,7 +1115,7 @@ async function connectRaceRoom(code, isHost, levelIndex) {
   raceLevelIndex = levelIndex;
   if (!isHost) {
     raceRoomBotCount = 0;
-    raceRoomBotDifficulty = "normal";
+    raceRoomBotDifficulty = "medium";
   }
   racePlayers.clear();
   raceBots = [];
@@ -1112,7 +1156,7 @@ async function connectRaceRoom(code, isHost, levelIndex) {
       if (payload.botCount !== undefined) {
         const botSettings = normalizeRaceBotSettings(
           payload.botCount,
-          payload.botDifficulty || "normal"
+          payload.botDifficulty || "medium"
         );
         if (!botSettings) return;
         raceRoomBotCount = botSettings.count;
@@ -1125,7 +1169,7 @@ async function connectRaceRoom(code, isHost, levelIndex) {
     .on("broadcast", { event: "race_start" }, ({ payload }) => {
       const botSettings = normalizeRaceBotSettings(
         payload && payload.botCount !== undefined ? payload.botCount : 0,
-        payload && payload.botDifficulty ? payload.botDifficulty : "normal"
+        payload && payload.botDifficulty ? payload.botDifficulty : "medium"
       );
       if (
         !payload ||
@@ -1229,7 +1273,7 @@ async function connectRaceRoom(code, isHost, levelIndex) {
       host: isHost,
       levelIndex: isHost ? levelIndex : null,
       botCount: isHost ? raceRoomBotCount : 0,
-      botDifficulty: isHost ? raceRoomBotDifficulty : "normal",
+      botDifficulty: isHost ? raceRoomBotDifficulty : "medium",
       powerCosmetics: racePowerCosmetics(),
       joinedAt: Date.now(),
     });
@@ -1295,7 +1339,7 @@ async function leaveRaceRoom() {
   }
 }
 
-function startMultiplayerRace(levelIndex, startAt, botSettings = { count: 0, difficulty: "normal" }) {
+function startMultiplayerRace(levelIndex, startAt, botSettings = { count: 0, difficulty: "medium" }) {
   const validatedBotSettings = normalizeRaceBotSettings(botSettings.count, botSettings.difficulty);
   if (!validatedBotSettings) return;
   raceLevelIndex = levelIndex;
@@ -1489,12 +1533,23 @@ function openRaceLobby() {
   const levelSelect = raceElement("race-level");
   if (!modal || !levelSelect) return;
   levelSelect.replaceChildren();
+  const standardLevels = document.createElement("optgroup");
+  const midLevels = document.createElement("optgroup");
+  const amateurLevels = document.createElement("optgroup");
+  standardLevels.label = "Hard";
+  midLevels.label = "Mid";
+  amateurLevels.label = "Amateur · Beginner friendly";
   levels.forEach((level, index) => {
     const option = document.createElement("option");
     option.value = String(index);
     option.textContent = level.name;
-    levelSelect.appendChild(option);
+    const category = levelCategoryOf(level);
+    (category === "amateur" ? amateurLevels : category === "mid" ? midLevels : standardLevels)
+      .appendChild(option);
   });
+  levelSelect.appendChild(standardLevels);
+  levelSelect.appendChild(midLevels);
+  levelSelect.appendChild(amateurLevels);
   const setup = raceElement("race-setup");
   const panel = raceElement("race-room-panel");
   const close = raceElement("race-close");
@@ -3125,6 +3180,14 @@ window.addEventListener("keydown", (e) => {
     else if (gameState === "paused") gameState = "playing";
   }
   if (c === "KeyM") muted = !muted;
+  if (
+    gameState === "menu" &&
+    menuScreen === "levels" &&
+    (c === "KeyA" || c === "KeyM" || c === "KeyH" || c === "KeyS")
+  ) {
+    setLevelCategory(c === "KeyA" ? "amateur" : c === "KeyM" ? "mid" : "hard");
+    return;
+  }
 
   if (gameState === "menu") {
     const max = menuScreen === "main"
@@ -3132,7 +3195,7 @@ window.addEventListener("keydown", (e) => {
       : menuScreen === "community"
         ? 0
         : menuScreen === "levels"
-        ? levels.length + editorLevels.length + 1
+        ? levelMenuLayout().totalCount + 1
         : menuScreen === "leaderboard"
           ? levels.length + 1
           : menuScreen === "settings"
@@ -3828,7 +3891,124 @@ function makeLevels() {
     delete dl.custom;
     built.push(dl);
   }
+  built.push(...buildAmateurLevels());
   return built;
+}
+
+function buildAmateurLevels() {
+  const first = makeCursor();
+  first.skip(5);
+  for (let i = 0; i < 5; i++) {
+    first.spike();
+    if (i < 3) {
+      first.skip(2.5);
+      first.coin(i, 22);
+      first.skip(2.5);
+    } else first.skip(5);
+  }
+  first.finish();
+  first.dress();
+
+  const second = makeCursor();
+  second.skip(5);
+  second.spike();
+  second.skip(2.5);
+  second.coin(0, 22);
+  second.skip(2.5);
+  second.block(34, 48);
+  second.skip(3);
+  second.coin(1, 22);
+  second.skip(3);
+  second.spike();
+  second.skip(2.5);
+  second.coin(2, 22);
+  second.skip(2.5);
+  second.block(34, 48);
+  second.skip(6);
+  second.spike();
+  second.skip(5);
+  second.finish();
+  second.dress();
+
+  const third = makeCursor();
+  third.skip(5);
+  for (let i = 0; i < 3; i++) {
+    third.spike();
+    third.skip(2);
+    third.coin(i, 22);
+    third.skip(2);
+    third.spike();
+    third.skip(6);
+  }
+  third.finish();
+  third.dress();
+
+  const fourth = makeCursor();
+  fourth.skip(5);
+  fourth.coin(0, 36, 20);
+  fourth.pad();
+  fourth.skip(2.5);
+  fourth.spike();
+  fourth.skip(2.5);
+  fourth.coin(1, 54, 12);
+  fourth.block(34, 48);
+  fourth.skip(3);
+  fourth.spike();
+  fourth.skip(3);
+  fourth.pad();
+  fourth.skip(2.5);
+  fourth.coin(2, 44, 18);
+  fourth.spike();
+  fourth.skip(7);
+  fourth.finish();
+  fourth.dress();
+
+  const fifth = makeCursor();
+  fifth.skip(5);
+  fifth.coin(0, 82, 16);
+  fifth.put({ type: "plat", x: fifth.x() + 56, y: groundY - 76, w: 110, h: 14 });
+  fifth.skip(5);
+  fifth.spike();
+  fifth.skip(3);
+  fifth.put({ type: "plat", x: fifth.x() + 48, y: groundY - 112, w: 140, h: 14 });
+  fifth.coin(1, 142, 76);
+  fifth.skip(5);
+  fifth.block(34, 48);
+  fifth.skip(3);
+  fifth.coin(2, 48, 18);
+  fifth.pad();
+  fifth.skip(7);
+  fifth.finish();
+  fifth.dress();
+
+  const sixth = makeCursor();
+  sixth.skip(5);
+  sixth.spike();
+  sixth.skip(3);
+  sixth.put({ type: "orb", x: sixth.x() + 38, y: groundY - 94 });
+  sixth.coin(0, 138, 66);
+  sixth.skip(5);
+  sixth.block(32, 46);
+  sixth.skip(3);
+  sixth.spike();
+  sixth.skip(3);
+  sixth.coin(1, 64, 18);
+  sixth.pad();
+  sixth.skip(3);
+  sixth.put({ type: "plat", x: sixth.x() + 44, y: groundY - 90, w: 132, h: 14 });
+  sixth.coin(2, 132, 90);
+  sixth.skip(7);
+  sixth.finish();
+  sixth.dress();
+
+  return [
+    { name: "First Steps", hue: 145, category: "amateur", speedScale: 0.78, obs: first.obs(), len: first.len(), coins: 3 },
+    { name: "Wide Spaces", hue: 175, category: "amateur", speedScale: 0.78, obs: second.obs(), len: second.len(), coins: 3 },
+    { name: "Gentle Rhythm", hue: 215, category: "amateur", speedScale: 0.78, obs: third.obs(), len: third.len(), coins: 3 },
+    { name: "Bounce Garden", hue: 115, category: "amateur", speedScale: 0.78, obs: fourth.obs(), len: fourth.len(), coins: 3 },
+    { name: "Cloud Steps", hue: 195, category: "amateur", speedScale: 0.78, obs: fifth.obs(), len: fifth.len(), coins: 3 },
+    { name: "Glow Trail", hue: 285, category: "amateur", speedScale: 0.78, obs: sixth.obs(), len: sixth.len(), coins: 3 },
+  ];
 }
 
 function buildLevel1() {
@@ -3893,7 +4073,7 @@ function buildLevel1() {
   L.skip(1.2);
   L.finish();
   L.dress();
-  return { name: "Neon Pulse", hue: 200, obs: L.obs(), len: L.len(), coins: 3 };
+  return { name: "Neon Pulse", hue: 200, category: "mid", obs: L.obs(), len: L.len(), coins: 3 };
 }
 
 function buildLevel2() {
@@ -3960,7 +4140,7 @@ function buildLevel2() {
   L.skip(2);
   L.finish();
   L.dress();
-  return { name: "Rebound", hue: 270, obs: L.obs(), len: L.len(), coins: 3 };
+  return { name: "Rebound", hue: 270, category: "mid", obs: L.obs(), len: L.len(), coins: 3 };
 }
 
 function buildLevel3() {
@@ -4026,7 +4206,7 @@ function buildLevel3() {
   L.skip(2);
   L.finish();
   L.dress();
-  return { name: "Spectral Drift", hue: 350, obs: L.obs(), len: L.len(), coins: 3 };
+  return { name: "Spectral Drift", hue: 350, category: "hard", obs: L.obs(), len: L.len(), coins: 3 };
 }
 
 function buildLevel4() {
@@ -4090,7 +4270,7 @@ function buildLevel4() {
   L.skip(2);
   L.finish();
   L.dress();
-  return { name: "Neon Gauntlet", hue: 30, obs: L.obs(), len: L.len(), coins: 3 };
+  return { name: "Neon Gauntlet", hue: 30, category: "hard", obs: L.obs(), len: L.len(), coins: 3 };
 }
 
 function onViewport() {
@@ -4557,7 +4737,7 @@ function update() {
   inputJustDown = inputHeld && !_inputWasDown;
   _inputWasDown = inputHeld;
 
-  P.x += P.speed * timeScale;
+  P.x += P.speed * (levelData.speedScale || 1) * timeScale;
 
   // Update trail
   trail.push({ x: P.x + pSize / 2, y: P.y + pSize / 2, life: 1, rot: P.rot, ship: P.isShip });
@@ -5797,7 +5977,7 @@ function drawHUD() {
   ctx.fillText("Deaths: " + deathNum, 56, 54);
   ctx.fillStyle = "#ffd84a";
   ctx.font = "bold 14px \"Segoe UI\", system-ui, sans-serif";
-  ctx.fillText("\u25C6 " + runCoins() + "/3", 56, practiceMode ? 96 : 74);
+  ctx.fillText("\u25C6 Coins " + runCoins() + "/3", 56, practiceMode ? 96 : 74);
   if (practiceMode) {
     ctx.fillStyle = "#00ff88";
     ctx.font = 'bold 14px "Segoe UI", system-ui, sans-serif';
@@ -5976,7 +6156,7 @@ function drawDeath() {
   ctx.fillText("Click or Space to retry", W / 2, H / 2 + 70);
   ctx.fillStyle = "#ffd84a";
   ctx.font = "bold 14px \"Segoe UI\", system-ui, sans-serif";
-  ctx.fillText("\u25C6 " + runCoins() + "/3", W / 2, H / 2 + 94);
+  ctx.fillText("\u25C6 Coins " + runCoins() + "/3", W / 2, H / 2 + 94);
 
   if (practiceMode && !editorTesting) {
     const button = deathCheckpointButton();
@@ -6023,7 +6203,7 @@ function drawWin() {
   ctx.fillStyle = "#fff";
   ctx.font = `bold ${Math.min(26, W * 0.035)}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = "center";
-  ctx.fillText(levelData.name + "   \u00B7   \u25C6 " + runCoins() + "/3", W / 2, H / 2 - 50);
+  ctx.fillText(levelData.name + "   \u00B7   Coins " + runCoins() + "/3", W / 2, H / 2 - 50);
 
   // Stats in boxes
   const stats = [
@@ -6101,14 +6281,38 @@ function colorAlpha(c, a) {
 
 function levelMenuLayout() {
   const landscape = landscapePhone();
-  const top = landscape ? H * 0.17 : H * 0.18;
+  const top = landscape ? H * 0.21 : H * 0.18;
   const step = landscape ? 64 : 74;
   const backY = H - 52;
   const visibleCount = Math.max(1, Math.floor((backY - 14 - top) / step));
-  const totalCount = levels.length + editorLevels.length;
+  const totalCount = levelMenuEntries().length;
   const maxScroll = Math.max(0, totalCount - visibleCount);
   levelMenuScroll = Math.max(0, Math.min(maxScroll, levelMenuScroll));
   return { top, step, rowHeight: step - 8, visibleCount, totalCount, maxScroll, backY };
+}
+
+function levelMenuEntries() {
+  const builtIn = levels
+    .map((level, levelIndex) => ({ level, levelIndex, customIndex: -1 }))
+    .filter((entry) => levelCategoryOf(entry.level) === levelCategory);
+  if (levelCategory !== "hard") return builtIn;
+  return builtIn.concat(
+    editorLevels.map((level, customIndex) => ({ level, levelIndex: -1, customIndex }))
+  );
+}
+
+function levelCategoryOf(level) {
+  return level.category === "amateur" || level.category === "mid" || level.category === "hard"
+    ? level.category
+    : "hard";
+}
+
+function setLevelCategory(category) {
+  if (category === "standard") category = "hard";
+  if (category !== "hard" && category !== "mid" && category !== "amateur") return;
+  levelCategory = category;
+  levelMenuScroll = 0;
+  menuSel = 0;
 }
 
 function ensureLevelMenuSelectionVisible() {
@@ -6121,8 +6325,10 @@ function ensureLevelMenuSelectionVisible() {
 }
 
 function selectMenuLevel(idx) {
-  if (idx < levels.length) startLevel(idx);
-  else startSavedLevel(idx - levels.length);
+  const entry = levelMenuEntries()[idx];
+  if (!entry) return;
+  if (entry.customIndex >= 0) startSavedLevel(entry.customIndex);
+  else startLevel(entry.levelIndex);
 }
 
 function menuEnter(i, stagger = 55, dur = 260) {
@@ -6473,22 +6679,51 @@ function drawMenu() {
     ctx.shadowColor = "#fff";
     ctx.shadowBlur = 15;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || viewportHeight < 400 ? H * 0.09 : 42)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.font = `bold ${Math.min(42, W * 0.055, landscapePhone() || viewportHeight < 400 ? H * 0.075 : 42)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.letterSpacing = "6px";
-    ctx.fillText("Select Level", W / 2, H * 0.11);
+    ctx.fillText("Select Level", W / 2, H * 0.075);
     ctx.restore();
+
+    const categoryY = H * 0.105;
+    const categoryH = Math.min(34, H * 0.075);
+    const categoryW = Math.min(126, W * 0.29);
+    const categoryGap = 6;
+    const categories = [
+      { id: "hard", label: "Hard", act: 96, color: "#ff647c" },
+      { id: "mid", label: "Mid", act: 94, color: "#ffc857" },
+      { id: "amateur", label: "Amateur", act: 95, color: "#7dffb2" },
+    ];
+    const categoryStartX =
+      W / 2 - (categories.length * categoryW + (categories.length - 1) * categoryGap) / 2;
+    for (let i = 0; i < categories.length; i++) {
+      const category = categories[i];
+      const x = categoryStartX + i * (categoryW + categoryGap);
+      const selected = levelCategory === category.id;
+      ctx.fillStyle = selected ? colorAlpha(category.color, 0.3) : "rgba(255,255,255,0.04)";
+      ctx.strokeStyle = selected ? category.color : colorAlpha(category.color, 0.4);
+      ctx.lineWidth = selected ? 2 : 1;
+      rRect(x, categoryY, categoryW, categoryH, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = selected ? "#fff" : "rgba(255,255,255,0.62)";
+      ctx.font = `bold ${Math.min(15, categoryH * 0.48)}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.fillText(category.label, x + categoryW / 2, categoryY + categoryH * 0.65);
+      menuBtns.push({ x, y: categoryY, w: categoryW, h: categoryH, act: category.act });
+    }
 
     const layout = levelMenuLayout();
     const bw = Math.min(360, W * 0.5);
     const bx = W / 2 - bw / 2;
     const end = Math.min(layout.totalCount, levelMenuScroll + layout.visibleCount);
+    const entries = levelMenuEntries();
     for (let i = levelMenuScroll; i < end; i++) {
-      const isCustom = i >= levels.length;
-      const customIndex = i - levels.length;
-      const lv = isCustom ? editorLevels[customIndex] : levels[i];
-      if (!lv) continue;
-      const progressKey = isCustom ? "c" + customIndex : i;
+      const entry = entries[i];
+      if (!entry) continue;
+      const isCustom = entry.customIndex >= 0;
+      const lv = entry.level;
+      const progressKey = isCustom ? "c" + entry.customIndex : entry.levelIndex;
       const enter = menuEnter(i - levelMenuScroll, 40, 220);
       const by = layout.top + (i - levelMenuScroll) * layout.step + (1 - enter) * 16;
       const bh = layout.rowHeight;
@@ -6528,10 +6763,14 @@ function drawMenu() {
       ctx.textAlign = "center";
       ctx.fillText(lv.name, W / 2, by + 25, bw - 28);
 
-      const detail = isCustom ? "Custom" : ["Easy", "Medium", "Hard", "Expert", "Insane"][i] || "Hard";
+      const detail = isCustom
+        ? "Custom"
+        : lv.category === "amateur"
+          ? "Amateur · Beginner friendly"
+          : ["Easy", "Medium", "Hard", "Expert", "Insane"][entry.levelIndex] || "Hard";
       ctx.font = `${Math.min(14, W * 0.018)}px "Segoe UI", system-ui, sans-serif`;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.45)";
-      ctx.fillText(`${detail}  \u00B7  Best ${best}%${best >= 100 ? " \u2605" : ""}  \u00B7  ${totalCoins(progressKey)}/3 \u25C6`, W / 2, by + 46);
+      ctx.fillText(`${detail}  \u00B7  Best ${best}%${best >= 100 ? " \u2605" : ""}  \u00B7  Coins ${totalCoins(progressKey)}/3`, W / 2, by + 46);
 
       const pbW = bw * 0.6, pbH = 3, pbX = W / 2 - pbW / 2, pbY = by + 55;
       ctx.fillStyle = hov ? "rgba(0,0,0,0.15)" : "rgba(255,255,255,0.06)";
@@ -7005,29 +7244,34 @@ function drawLeaderboardMenu() {
   const tabY = compact ? H * 0.14 : H * 0.19;
   const tabGap = 6;
   const tabAreaW = Math.min(560, W * 0.84);
-  const tabW = Math.floor((tabAreaW - tabGap * (n - 1)) / n);
-  const tabX0 = W / 2 - (n * tabW + (n - 1) * tabGap) / 2;
+  const tabColumns = compact || W < 500 ? Math.min(4, n) : n;
+  const tabRows = Math.ceil(n / tabColumns);
+  const tabW = Math.floor((tabAreaW - tabGap * (tabColumns - 1)) / tabColumns);
+  const tabX0 = W / 2 - (tabColumns * tabW + (tabColumns - 1) * tabGap) / 2;
   for (let i = 0; i < n; i++) {
-    const x = tabX0 + i * (tabW + tabGap);
+    const column = i % tabColumns;
+    const row = Math.floor(i / tabColumns);
+    const x = tabX0 + column * (tabW + tabGap);
+    const y = tabY + row * (tabH + tabGap);
     const sel = lbLevelIdx === i;
-    const hov = menuSel === i || isMenuPointerOver(x, tabY, tabW, tabH);
+    const hov = menuSel === i || isMenuPointerOver(x, y, tabW, tabH);
     ctx.fillStyle = sel ? colorAlpha("#ffd43b", 0.22) : "rgba(255,255,255,0.04)";
     ctx.strokeStyle = sel || hov ? "#ffd43b" : "rgba(255,255,255,0.2)";
     ctx.lineWidth = sel || hov ? 2 : 1;
-    rRect(x, tabY, tabW, tabH, 9);
+    rRect(x, y, tabW, tabH, 9);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = sel ? "#ffd43b" : "rgba(255,255,255,0.85)";
     ctx.font = `bold ${compact ? 11 : 14}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = "center";
     const label = i < levels.length ? levels[i].name : "All Levels";
-    ctx.fillText(label, x + tabW / 2, tabY + tabH * 0.66, tabW - 12);
-    menuBtns.push({ x, y: tabY, w: tabW, h: tabH, act: 90 + i });
+    ctx.fillText(label, x + tabW / 2, y + tabH * 0.66, tabW - 12);
+    menuBtns.push({ x, y, w: tabW, h: tabH, act: 90 + i });
   }
 
   // Rows
   const rowH = compact ? 28 : 36;
-  const top = tabY + tabH + (compact ? 8 : 14);
+  const top = tabY + tabRows * tabH + (tabRows - 1) * tabGap + (compact ? 8 : 14);
   const backY = H - (compact ? 56 : 66);
   const bw = Math.min(560, W * 0.86);
   const bx = W / 2 - bw / 2;
@@ -7234,7 +7478,7 @@ function menuAction() {
       levelMenuScroll = 0;
     }
   } else {
-    const count = levels.length + editorLevels.length;
+    const count = levelMenuLayout().totalCount;
     if (menuSel < count) selectMenuLevel(menuSel);
     else if (menuSel === count) openLeaderboard();
     else {
@@ -7269,11 +7513,13 @@ function menuClickAt(mx, my) {
         }
       } else if (menuScreen === "levels" && b.act === 97) {
         openLeaderboard();
+      } else if (menuScreen === "levels" && [94, 95, 96].includes(b.act)) {
+        setLevelCategory(b.act === 95 ? "amateur" : b.act === 94 ? "mid" : "hard");
       } else if (b.act === 98) {
         menuScreen = "settings";
         menuSel = 0;
         settingsMessage = "";
-      } else if (b.act >= 10 && b.act < 10 + levels.length + editorLevels.length)
+      } else if (b.act >= 10 && b.act < 10 + levelMenuLayout().totalCount)
         selectMenuLevel(b.act - 10);
       else if (b.act === 99) {
         menuScreen = "main";
