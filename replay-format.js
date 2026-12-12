@@ -1,7 +1,7 @@
 "use strict";
 
 (function (root) {
-  const VERSION = 2;
+  const VERSION = 3;
   const MAX_FRAMES = 20000;
   const MAX_RUNS = 12000;
   const JUMP = 1;

@@ -148,6 +148,15 @@ const hook = `
       name: level.name,
       category: levelCategoryOf(level),
       speedScale: level.speedScale || 1,
+      groundY,
+      maxJumpHeight: (JUMP_VEL * JUMP_VEL) / (2 * GRAVITY),
+      playerSize: PS,
+      coins: level.obs
+        .filter((obstacle) => obstacle.type === "coin")
+        .map(({ id, x, y }) => ({ id, x, y })),
+      platforms: level.obs
+        .filter((obstacle) => obstacle.type === "plat")
+        .map(({ x, y, w }) => ({ x, y, w })),
       coinCount: level.obs.filter((obstacle) => obstacle.type === "coin").length,
       obstacleTypes: Array.from(new Set(level.obs.map((obstacle) => obstacle.type))),
       speedZones: level.obs.filter((obstacle) => obstacle.type === "speedP").length,
@@ -393,6 +402,26 @@ if (!distinctiveAmateurLevels) {
   console.log(`FAIL new Amateur levels offer varied mechanics: ${JSON.stringify(amateurLevels)}`);
   process.exitCode = 1;
 } else console.log("ok new Amateur levels add bounce pads, platforms, and orbs");
+const platformCoinCases = [
+  ["Cloud Steps", 1],
+  ["Glow Trail", 2],
+];
+const platformCoinsAccessible = platformCoinCases.every(([levelName, coinId]) => {
+  const level = amateurLevels.find((entry) => entry.name === levelName);
+  if (!level) return false;
+  const coin = level.coins.find((entry) => entry.id === coinId);
+  if (!coin) return false;
+  return level.platforms.some((platform) =>
+    coin.x >= platform.x - level.playerSize / 2 &&
+    coin.x <= platform.x + platform.w + level.playerSize / 2 &&
+    level.groundY - platform.y <= level.maxJumpHeight - 10 &&
+    Math.abs(coin.y - (platform.y - level.playerSize / 2)) < 34
+  );
+});
+if (!platformCoinsAccessible) {
+  console.log("FAIL Cloud Steps and Glow Trail platform coins are reachable by a normal jump");
+  process.exitCode = 1;
+} else console.log("ok Cloud Steps and Glow Trail platform coins are reachable by a normal jump");
 if (
   midLevels.length !== 2 ||
   !midLevels.some((level) => level.name === "Neon Pulse") ||

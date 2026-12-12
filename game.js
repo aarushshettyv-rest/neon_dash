@@ -3970,8 +3970,8 @@ function buildAmateurLevels() {
   fifth.skip(5);
   fifth.spike();
   fifth.skip(3);
-  fifth.put({ type: "plat", x: fifth.x() + 48, y: groundY - 112, w: 140, h: 14 });
-  fifth.coin(1, 142, 76);
+  fifth.put({ type: "plat", x: fifth.x() + 48, y: groundY - 72, w: 140, h: 14 });
+  fifth.coin(1, 112, 76);
   fifth.skip(5);
   fifth.block(34, 48);
   fifth.skip(3);
@@ -3995,8 +3995,8 @@ function buildAmateurLevels() {
   sixth.coin(1, 64, 18);
   sixth.pad();
   sixth.skip(3);
-  sixth.put({ type: "plat", x: sixth.x() + 44, y: groundY - 90, w: 132, h: 14 });
-  sixth.coin(2, 132, 90);
+  sixth.put({ type: "plat", x: sixth.x() + 44, y: groundY - 72, w: 132, h: 14 });
+  sixth.coin(2, 108, 90);
   sixth.skip(7);
   sixth.finish();
   sixth.dress();
