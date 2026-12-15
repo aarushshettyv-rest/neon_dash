@@ -137,10 +137,18 @@ let activeGhostKey = null;
 let ghostFrame = 0;
 let runGhostPoints = [];
 let ghostRunGroundY = 0;
+let clipGhostData = null;
+let clipGhost = null;
+let clipGhostFrame = 0;
+let lastRunClip = null;
+let winShareBtn = null;
+let winShareMsg = "";
+let winShareMsgT = 0;
 let rankedReplayRecorder = null;
 let lastRankedReplay = null;
 const AUDIO_VOLUME_STEPS = [0, 0.25, 0.5, 0.75, 1];
 let ghostReplayVisible = true;
+let hapticsEnabled = true;
 let musicVolume = 0.75;
 let sfxVolume = 0.75;
 let supabaseClient = null;
@@ -158,6 +166,7 @@ let raceStartedAtMs = 0;
 let raceLastStateAtMs = 0;
 let raceWinnerId = "";
 let raceWinnerName = "";
+let raceLocalFinishedAtMs = 0;
 let raceHostMissing = false;
 let racePreviousPracticeMode = false;
 let racePracticeModeCaptured = false;
@@ -400,7 +409,7 @@ function saveGameSettings() {
   try {
     localStorage.setItem(
       "gd_settings",
-      JSON.stringify({ ghostReplayVisible, musicVolume, sfxVolume })
+      JSON.stringify({ ghostReplayVisible, hapticsEnabled, musicVolume, sfxVolume })
     );
     return true;
   } catch (e) {
@@ -412,6 +421,9 @@ try {
   const settings = JSON.parse(localStorage.getItem("gd_settings") || "{}");
   if (typeof settings.ghostReplayVisible === "boolean") {
     ghostReplayVisible = settings.ghostReplayVisible;
+  }
+  if (typeof settings.hapticsEnabled === "boolean") {
+    hapticsEnabled = settings.hapticsEnabled;
   }
   musicVolume = normalizeVolume(settings.musicVolume, musicVolume);
   sfxVolume = normalizeVolume(settings.sfxVolume, sfxVolume);
@@ -569,6 +581,7 @@ function createRaceBots(settings, startAtMs) {
     dead: false,
     penaltyMs: 0,
     deaths: 0,
+    finishedAtMs: 0,
     jumps: 0,
     airJumpCooldown: 0,
     nextJumpScale: 0,
@@ -858,6 +871,7 @@ function resetRaceBot(bot) {
   bot.progress = 0;
   bot.done = false;
   bot.dead = false;
+  bot.finishedAtMs = 0;
   bot.jumps = 0;
   bot.airJumpCooldown = 0;
   bot.nextJumpScale = 0;
@@ -969,6 +983,7 @@ function stepRaceBot(bot, timeMs) {
   if (finish && bot.x + size > finish.x - 10) {
     bot.done = true;
     bot.progress = 100;
+    bot.finishedAtMs = timeMs;
     if (!raceWinnerId) {
       raceWinnerId = bot.userId;
       raceWinnerName = bot.name;
@@ -1122,6 +1137,7 @@ async function connectRaceRoom(code, isHost, levelIndex) {
   raceBotStartAtMs = 0;
   raceWinnerId = "";
   raceWinnerName = "";
+  raceLocalFinishedAtMs = 0;
   raceHostMissing = false;
   raceEnemySlowUntilMs = 0;
   racePowerCooldowns.clear();
@@ -1201,6 +1217,13 @@ async function connectRaceRoom(code, isHost, levelIndex) {
       player.dead = payload.dead === true;
       player.done = payload.done === true;
       player.isShip = payload.isShip === true;
+      if (Number.isInteger(payload.deaths)) player.deaths = payload.deaths;
+      if (player.done && !player.finishedAtMs) {
+        player.finishedAtMs =
+          Number.isFinite(payload.finishedAtMs) && payload.finishedAtMs > 0
+            ? payload.finishedAtMs
+            : Date.now();
+      }
       if (player.done && !raceWinnerId) {
         raceWinnerId = payload.userId;
         raceWinnerName = player.name;
@@ -1318,6 +1341,7 @@ async function leaveRaceRoom() {
   raceStartedAtMs = 0;
   raceWinnerId = "";
   raceWinnerName = "";
+  raceLocalFinishedAtMs = 0;
   raceHostMissing = false;
   raceEnemySlowUntilMs = 0;
   raceBots = [];
@@ -1346,6 +1370,7 @@ function startMultiplayerRace(levelIndex, startAt, botSettings = { count: 0, dif
   raceMode = true;
   raceWinnerId = "";
   raceWinnerName = "";
+  raceLocalFinishedAtMs = 0;
   raceStartAtMs = startAt;
   raceStartedAtMs = 0;
   createRaceBots(validatedBotSettings, startAt);
@@ -1604,6 +1629,25 @@ function openRaceLobby() {
       setRaceStatus(`Could not copy the room code: ${error.message}`);
     }
   };
+  raceElement("race-share").onclick = async () => {
+    const url = `${window.location.origin}${window.location.pathname}?race=${raceRoomCode}`;
+    const text = "Join my Neon Dash race!";
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "Neon Dash race", text, url });
+        setRaceStatus("Invite shared.");
+        return;
+      } catch (error) {
+        if (error && error.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setRaceStatus("Invite link copied — send it to your friend.");
+    } catch (error) {
+      setRaceStatus(`Could not share the invite: ${error.message}`);
+    }
+  };
   const leaveRoom = async () => {
     await leaveRaceRoom();
     modal.hidden = true;
@@ -1634,6 +1678,8 @@ function sendRaceState() {
     dead: P.dead,
     done: P.done,
     isShip: P.isShip,
+    deaths: deathNum,
+    finishedAtMs: P.done && raceStartedAtMs ? raceLocalFinishedAtMs || Date.now() : 0,
   };
   raceChannel
     .send({ type: "broadcast", event: "race_state", payload })
@@ -1641,6 +1687,93 @@ function sendRaceState() {
       if (status !== "ok") console.warn("[race] Could not send player state:", status);
     })
     .catch((error) => console.warn("[race] Could not send player state:", error.message));
+}
+
+function raceStandings() {
+  const rows = [];
+  const localUserId = authUser && authUser.id;
+  for (const player of racePlayers.values()) {
+    if (player.userId === localUserId) continue;
+    rows.push({
+      name: player.name,
+      done: player.done === true,
+      finishedAtMs: player.finishedAtMs || 0,
+      progress: player.progress || 0,
+      deaths: Number.isInteger(player.deaths) ? player.deaths : 0,
+      isBot: false,
+    });
+  }
+  for (const bot of raceBots) {
+    rows.push({
+      name: bot.name + " (CPU)",
+      done: bot.done === true,
+      finishedAtMs: bot.finishedAtMs || 0,
+      progress: bot.progress || 0,
+      deaths: bot.deaths || 0,
+      isBot: true,
+    });
+  }
+  rows.push({
+    name: racePlayerName() + " (you)",
+    done: P.done === true,
+    finishedAtMs: raceLocalFinishedAtMs || 0,
+    progress: getProgress(),
+    deaths: deathNum,
+    isBot: false,
+    isLocal: true,
+  });
+  rows.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? -1 : 1;
+    if (a.done && b.done) return (a.finishedAtMs || Infinity) - (b.finishedAtMs || Infinity);
+    return (b.progress || 0) - (a.progress || 0);
+  });
+  return rows;
+}
+
+function drawRaceResults() {
+  if (!raceMode || !raceWinnerId || !raceStartedAtMs) return;
+  const rows = raceStandings();
+  const rowH = 20;
+  const panelW = Math.min(340, W - 40);
+  const panelH = 34 + rows.length * rowH + 8;
+  const px = W / 2 - panelW / 2;
+  const py = Math.min(96, H * 0.16);
+
+  ctx.save();
+  ctx.fillStyle = "rgba(8, 8, 20, 0.78)";
+  ctx.strokeStyle = "rgba(120, 220, 255, 0.45)";
+  ctx.lineWidth = 1.5;
+  rRect(px, py, panelW, panelH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = "#9be8ff";
+  ctx.fillText("RACE RESULTS", W / 2, py + 20);
+
+  ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+  rows.forEach((row, i) => {
+    const ry = py + 38 + i * rowH;
+    const medal = i === 0 ? "#ffd43b" : i === 1 ? "#c0c8d8" : i === 2 ? "#e8a06a" : "rgba(255,255,255,0.55)";
+    let result;
+    if (row.done && row.finishedAtMs > raceStartedAtMs) {
+      result = ((row.finishedAtMs - raceStartedAtMs) / 1000).toFixed(1) + "s";
+    } else {
+      result = Math.round(row.progress || 0) + "%";
+    }
+    ctx.textAlign = "left";
+    ctx.fillStyle = medal;
+    ctx.fillText(`${i + 1}.`, px + 14, ry);
+    ctx.fillStyle = row.isLocal ? "#7dffb2" : "#e8ecff";
+    ctx.fillText(row.name, px + 34, ry, panelW * 0.45);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    ctx.fillText(result, px + panelW - 78, ry);
+    ctx.fillStyle = row.deaths > 0 ? "#ff8f8f" : "rgba(255,255,255,0.35)";
+    ctx.fillText("✕" + row.deaths, px + panelW - 14, ry);
+  });
+  ctx.restore();
 }
 
 function drawRaceOpponents() {
@@ -2372,6 +2505,158 @@ async function signInWithPasskey(captchaToken) {
   if (error) throw error;
 }
 
+async function shareRunClip() {
+  winShareMsgT = Date.now();
+  if (!supabaseClient) {
+    winShareMsg = "Sign in is not required, but the backend is unavailable";
+    return;
+  }
+  if (!lastRunClip || !lastRunClip.ghost || lastRunClip.ghost.points.length < 2) {
+    winShareMsg = "No run data to share";
+    return;
+  }
+  winShareMsg = "Uploading…";
+  try {
+    const { data, error } = await supabaseClient
+      .from("clips")
+      .insert({
+        level_key: String(lastRunClip.levelIdx),
+        name: String(lastRunClip.name || "Player").slice(0, 40),
+        ghost: lastRunClip.ghost,
+      })
+      .select("id")
+      .single();
+    if (error) throw error;
+    const url = `${window.location.origin}${window.location.pathname}?clip=${data.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      winShareMsg = "Run link copied!";
+    } catch (e) {
+      winShareMsg = `Share link: ${url}`;
+    }
+  } catch (e) {
+    winShareMsg = `Share failed: ${e.message || "unknown error"}`;
+  }
+}
+
+async function loadClipGhost(clipId) {
+  if (!supabaseClient || !/^[0-9a-f-]{36}$/i.test(clipId)) return;
+  try {
+    const { data, error } = await supabaseClient
+      .from("clips")
+      .select("level_key,name,ghost")
+      .eq("id", clipId)
+      .maybeSingle();
+    if (error || !data || !data.ghost) return;
+    const ghost = data.ghost;
+    if (!isValidGhost(ghost)) return;
+    const levelIdx = Number(data.level_key);
+    if (!Number.isInteger(levelIdx) || levelIdx < 0 || levelIdx >= levels.length) return;
+    clipGhostData = { levelIdx, ghost };
+    accountMessage = `Loaded shared run on ${data.name || "this level"}`;
+  } catch (e) {}
+}
+
+let pushSubscriptionState = "unknown";
+
+function supabaseConfig() {
+  return (window.GD_SUPABASE_CONFIG && typeof window.GD_SUPABASE_CONFIG === "object")
+    ? window.GD_SUPABASE_CONFIG
+    : null;
+}
+
+function pushSupported() {
+  return (
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window &&
+    supabaseConfig() &&
+    typeof supabaseConfig().vapidPublicKey === "string" &&
+    supabaseConfig().vapidPublicKey.length > 0
+  );
+}
+
+async function getPushSubscription() {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    return await reg.pushManager.getSubscription();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function refreshPushState() {
+  if (!pushSupported()) {
+    pushSubscriptionState = "unsupported";
+    return pushSubscriptionState;
+  }
+  if (Notification.permission === "denied") {
+    pushSubscriptionState = "denied";
+    return pushSubscriptionState;
+  }
+  const sub = await getPushSubscription();
+  pushSubscriptionState = sub ? "on" : Notification.permission === "granted" ? "granted-off" : "off";
+  return pushSubscriptionState;
+}
+
+function urlB64ToUint8Array(base64) {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const b64 = (base64 + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function togglePushNotifications() {
+  if (!pushSupported()) {
+    showAccountMessage("Push notifications are not supported in this browser.");
+    return;
+  }
+  const sub = await getPushSubscription();
+  if (sub) {
+    try {
+      await sub.unsubscribe();
+      if (supabaseClient) {
+        await supabaseClient.from("push_subscriptions").delete().eq("endpoint", sub.endpoint);
+      }
+      showAccountMessage("Push notifications turned off.");
+    } catch (e) {
+      showAccountMessage("Could not turn off notifications.");
+    }
+    await refreshPushState();
+    return;
+  }
+  if (Notification.permission === "denied") {
+    showAccountMessage("Notifications are blocked. Enable them in your browser settings.");
+    return;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    showAccountMessage("Notification permission was not granted.");
+    await refreshPushState();
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const newSub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlB64ToUint8Array(supabaseConfig().vapidPublicKey),
+    });
+    const json = newSub.toJSON();
+    const { error } = await supabaseClient.from("push_subscriptions").upsert({
+      user_id: authUser.id,
+      endpoint: newSub.endpoint,
+      keys: json.keys,
+    }, { onConflict: "endpoint" });
+    if (error) throw error;
+    showAccountMessage("Push notifications turned on.");
+  } catch (e) {
+    showAccountMessage(`Could not enable notifications: ${e.message || "unknown error"}`);
+  }
+  await refreshPushState();
+}
+
 function copyAccountUuid() {
   if (!authUser || typeof authUser.id !== "string") {
     showAccountMessage("Sign in to view your account UUID");
@@ -2571,6 +2856,20 @@ function initializeSupabase() {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sharedPlayerId)
     ) {
       window.NDCommunity.open("profile", sharedPlayerId);
+    }
+    const urlParams = new URLSearchParams(window.location.search);
+    const clipId = urlParams.get("clip");
+    const communityPage = urlParams.get("community");
+    if (clipId || communityPage) {
+      window.history.replaceState(null, "", window.location.pathname);
+      if (clipId) loadClipGhost(clipId);
+      if (
+        communityPage &&
+        window.NDCommunity &&
+        typeof window.NDCommunity.open === "function"
+      ) {
+        window.NDCommunity.open(communityPage);
+      }
     }
   } catch (error) {
     showAccountMessage(`Supabase setup failed: ${error.message}`);
@@ -3199,7 +3498,7 @@ window.addEventListener("keydown", (e) => {
         : menuScreen === "leaderboard"
           ? levels.length + 1
           : menuScreen === "settings"
-          ? 17
+          ? 18
           : menuScreen === "account"
             ? accountMenuActions().length - 1
             : 5;
@@ -3246,6 +3545,16 @@ function tapHandler(x, y, touchId) {
     return;
   }
   if (gameState === "complete") {
+    if (
+      winShareBtn &&
+      x >= winShareBtn.x &&
+      x <= winShareBtn.x + winShareBtn.w &&
+      y >= winShareBtn.y &&
+      y <= winShareBtn.y + winShareBtn.h
+    ) {
+      shareRunClip();
+      return;
+    }
     if (editorTesting) returnToEditor();
     else goToMenu();
     return;
@@ -3587,31 +3896,45 @@ function noise(dur, vol, hpFreq) {
   } catch (e) {}
 }
 
+function haptic(pattern) {
+  if (!hapticsEnabled || typeof navigator.vibrate !== "function") return;
+  try {
+    navigator.vibrate(pattern);
+  } catch (e) {}
+}
+
 function sfxJump() {
   tone(500, 0.08, "square", 0.07);
   tone(620, 0.06, "square", 0.04, 0.02);
+  haptic(12);
 }
 function sfxDie() {
   tone(180, 0.3, "sawtooth", 0.12);
   tone(120, 0.4, "sawtooth", 0.08, 0.1);
+  haptic([70, 40, 70]);
 }
 function sfxOrb() {
   tone(880, 0.12, "sine", 0.09);
   tone(1100, 0.08, "sine", 0.06, 0.04);
+  haptic(18);
 }
 function sfxPad() {
   tone(660, 0.1, "square", 0.09);
   tone(880, 0.08, "sine", 0.06, 0.03);
+  haptic(25);
 }
 function sfxLand() {
   tone(120, 0.04, "square", 0.03);
+  haptic(6);
 }
 function sfxWin() {
   [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, "sine", 0.1, i * 0.12));
+  haptic([30, 60, 30, 60, 50]);
 }
 function sfxCoin() {
   tone(988, 0.07, "square", 0.06);
   tone(1480, 0.1, "square", 0.045, 0.05);
+  haptic(10);
 }
 
 // Music — 140 BPM, scheduled on the audio clock so the beat doesn't drift.
@@ -4516,22 +4839,23 @@ function beginGhostRun() {
   activeGhostKey = practiceMode || editorTesting ? getGhostKey() : null;
   ghostFrame = 0;
   ghostRunGroundY = groundY;
-  runGhostPoints = [];
-  if (activeGhostKey) {
-    runGhostPoints.push([0, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale]);
-  }
+  runGhostPoints = [[0, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale]];
+  clipGhostFrame = 0;
+  clipGhost =
+    clipGhostData && clipGhostData.levelIdx === currentLevelIdx
+      ? clipGhostData.ghost
+      : null;
 }
 
 function recordGhostFrame() {
-  if (!activeGhostKey) return;
   ghostFrame++;
+  if (clipGhost) clipGhostFrame++;
   if (ghostFrame % GHOST_SAMPLE_FRAMES === 0 && runGhostPoints.length < MAX_GHOST_POINTS) {
     runGhostPoints.push([ghostFrame, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale]);
   }
 }
 
 function finishGhostRun(completed) {
-  if (!activeGhostKey) return;
   const progress = completed ? 100 : getProgress();
   const last = runGhostPoints[runGhostPoints.length - 1];
   const finalPoint = [ghostFrame, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale];
@@ -4539,38 +4863,56 @@ function finishGhostRun(completed) {
   else if (runGhostPoints.length < MAX_GHOST_POINTS) runGhostPoints.push(finalPoint);
   else runGhostPoints[runGhostPoints.length - 1] = finalPoint;
 
-  const previous = bestGhosts[activeGhostKey];
-  if (
-    runGhostPoints.length > 1 &&
-    (!previous || progress > previous.progress || (completed && !previous.completed))
-  ) {
-    bestGhosts[activeGhostKey] = {
-      mode: editorTesting ? "editor" : "practice",
-      progress,
-      completed: completed || !!(previous && previous.completed),
-      frames: ghostFrame,
-      groundY: ghostRunGroundY,
-      points: runGhostPoints.slice(),
-    };
-    persistGhosts();
+  lastRunClip =
+    Number.isInteger(currentLevelIdx) && currentLevelIdx >= 0 && runGhostPoints.length > 1
+      ? {
+          levelIdx: currentLevelIdx,
+          name: levelData ? levelData.name : "",
+          ghost: {
+            mode: "practice",
+            progress,
+            completed: !!completed,
+            frames: ghostFrame,
+            groundY: ghostRunGroundY,
+            points: runGhostPoints.slice(),
+          },
+        }
+      : null;
+
+  if (activeGhostKey) {
+    const previous = bestGhosts[activeGhostKey];
+    if (
+      runGhostPoints.length > 1 &&
+      (!previous || progress > previous.progress || (completed && !previous.completed))
+    ) {
+      bestGhosts[activeGhostKey] = {
+        mode: editorTesting ? "editor" : "practice",
+        progress,
+        completed: completed || !!(previous && previous.completed),
+        frames: ghostFrame,
+        groundY: ghostRunGroundY,
+        points: runGhostPoints.slice(),
+      };
+      persistGhosts();
+    }
   }
   runGhostPoints = [];
 }
 
-function getGhostPosition(ghost) {
+function getGhostPosition(ghost, frame = ghostFrame) {
   const points = ghost.points;
-  if (ghostFrame > ghost.frames) return null;
+  if (frame > ghost.frames) return null;
   let next = 1;
-  while (next < points.length && points[next][0] < ghostFrame) next++;
+  while (next < points.length && points[next][0] < frame) next++;
   if (next >= points.length) {
     const last = points[points.length - 1];
-    return ghostFrame === last[0]
+    return frame === last[0]
       ? [last[1], last[2], last[3], last[4], last[5] || 1]
       : null;
   }
   const from = points[next - 1];
   const to = points[next];
-  const fraction = Math.max(0, Math.min(1, (ghostFrame - from[0]) / (to[0] - from[0])));
+  const fraction = Math.max(0, Math.min(1, (frame - from[0]) / (to[0] - from[0])));
   return [
     from[1] + (to[1] - from[1]) * fraction,
     from[2] + (to[2] - from[2]) * fraction,
@@ -4701,6 +5043,7 @@ function win() {
     raceWinnerId = raceLocalPlayerId();
     raceWinnerName = racePlayerName();
   }
+  if (raceMode && raceStartedAtMs) raceLocalFinishedAtMs = Date.now();
   bestProg[currentLevelIdx] = 100;
   save();
   if (!raceMode) submitLeaderboardScore(currentLevelIdx, rankedReplay);
@@ -5564,6 +5907,54 @@ function drawGhostReplay() {
   ctx.restore();
 }
 
+function drawClipGhost() {
+  if (!clipGhost || gameState !== "playing" || P.dead || P.done) return;
+  const ghost = clipGhost;
+  const yOffset = groundY - ghost.groundY;
+
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < ghost.points.length; i++) {
+    const point = ghost.points[i];
+    const size = PS * (point[5] || 1);
+    const sx = point[1] + size / 2 - cameraX;
+    const sy = point[2] + yOffset + size / 2;
+    if (i === 0) ctx.moveTo(sx, sy);
+    else ctx.lineTo(sx, sy);
+  }
+  ctx.strokeStyle = "rgba(80, 200, 255, 0.4)";
+  ctx.lineWidth = 3;
+  ctx.shadowColor = "#44ddff";
+  ctx.shadowBlur = 10;
+  ctx.stroke();
+
+  const position = getGhostPosition(ghost, clipGhostFrame);
+  if (position) {
+    const scale = position[4] || 1;
+    ctx.translate(position[0] + (PS * scale) / 2 - cameraX, position[1] + yOffset + (PS * scale) / 2);
+    ctx.rotate(position[2]);
+    ctx.scale(scale, scale);
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "#44ddff";
+    ctx.strokeStyle = "#bfefff";
+    ctx.lineWidth = 2;
+    if (position[3]) {
+      ctx.beginPath();
+      ctx.moveTo(PS / 2, 0);
+      ctx.lineTo(-PS / 2, -PS / 3);
+      ctx.lineTo(-PS / 3, 0);
+      ctx.lineTo(-PS / 2, PS / 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillRect(-PS / 2, -PS / 2, PS, PS);
+      ctx.strokeRect(-PS / 2, -PS / 2, PS, PS);
+    }
+  }
+  ctx.restore();
+}
+
 function drawKunaiShip(ctx, size, color) {
   ctx.save();
   ctx.shadowColor = color;
@@ -6235,6 +6626,33 @@ function drawWin() {
   ctx.font = 'bold 17px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = "center";
   ctx.fillText("Click or Space to continue", W / 2, H / 2 + 80);
+
+  if (!editorTesting && !raceMode && Number.isInteger(currentLevelIdx)) {
+    const bw = Math.min(190, W * 0.4);
+    const bx = W / 2 - bw / 2;
+    const by = H / 2 + 98;
+    winShareBtn = { x: bx, y: by, w: bw, h: 34 };
+    const canShare = Boolean(lastRunClip && supabaseClient);
+    ctx.globalAlpha = canShare ? 1 : 0.45;
+    ctx.fillStyle = "rgba(68, 221, 255, 0.14)";
+    ctx.strokeStyle = "#44ddff";
+    ctx.lineWidth = 1.5;
+    rRect(bx, by, bw, 34, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#bfefff";
+    ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    ctx.fillText("Share run", W / 2, by + 22);
+    ctx.globalAlpha = 1;
+    if (winShareMsg && Date.now() - winShareMsgT < 5000) {
+      ctx.fillStyle = "#9be8a0";
+      ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(winShareMsg, W / 2, by + 52);
+    }
+  } else {
+    winShareBtn = null;
+  }
 }
 
 // -------------------- Menu --------------------
@@ -7024,11 +7442,12 @@ function drawSettingsMenu() {
   });
 
   const controlGap = 6;
-  const controlWidth = (bw - controlGap * 2) / 3;
+  const controlWidth = (bw - controlGap * 3) / 4;
   const controls = [
     { id: 8, label: "Ghost: " + (ghostReplayVisible ? "ON" : "OFF"), color: "#44ddff" },
     { id: 9, label: "Music: " + Math.round(musicVolume * 100) + "%", color: "#aa88ff" },
     { id: 10, label: "SFX: " + Math.round(sfxVolume * 100) + "%", color: "#ffd43b" },
+    { id: 18, label: "Haptics: " + (hapticsEnabled ? "ON" : "OFF"), color: "#ff66aa" },
   ];
   controls.forEach((control, index) => {
     const x = bx + index * (controlWidth + controlGap);
@@ -7119,6 +7538,7 @@ function drawSettingsMenu() {
 }
 
 function drawAccountMenu() {
+  if (pushSupported() && pushSubscriptionState === "unknown") refreshPushState();
   const compact = viewportHeight < 400 || landscapePhone();
   const rowHeight = Math.min(compact ? 40 : 44, Math.max(26, H * 0.1));
   const gap = rowHeight + (compact ? 3 : 8);
@@ -7184,6 +7604,16 @@ function accountMenuActions() {
   }
   if (authUser) {
     actions.push({ id: "copy-uuid", label: "Copy account UUID", color: "#44ddff" });
+    if (pushSupported()) {
+      const state = pushSubscriptionState === "unknown" ? "off" : pushSubscriptionState;
+      const label =
+        state === "on"
+          ? "Notifications: ON"
+          : state === "denied"
+            ? "Notifications: BLOCKED"
+            : "Notifications: OFF";
+      actions.push({ id: "notifications", label, color: "#9be8a0" });
+    }
     if (!isDiscordActivityContext()) {
       actions.push({ id: "delete-account", label: "Delete account", color: "#ff6b6b" });
     }
@@ -7204,6 +7634,7 @@ function runAccountMenuAction(actionId) {
   else if (actionId === "uuid-signin" && isDiscordActivityContext()) openEmailAuth("uuid");
   else if (actionId === "passkey-signin" && !isDiscordActivityContext()) openPasskeyAuth();
   else if (actionId === "copy-uuid") copyAccountUuid();
+  else if (actionId === "notifications") togglePushNotifications();
   else if (actionId === "delete-account" && authUser) deleteAccount();
   else if (actionId === "google-signin" && !isDiscordActivityContext()) signInWithGoogle();
   else if (actionId === "discord-signin" && !isDiscordActivityContext()) signInWithDiscord();
@@ -7439,6 +7870,13 @@ function menuAction() {
       sfxVolume = AUDIO_VOLUME_STEPS[(current + 1) % AUDIO_VOLUME_STEPS.length];
       showSettingsMessage(
         "SFX volume: " + Math.round(sfxVolume * 100) + "%",
+        saveGameSettings()
+      );
+    } else if (menuSel === 18) {
+      hapticsEnabled = !hapticsEnabled;
+      if (hapticsEnabled) haptic(20);
+      showSettingsMessage(
+        "Haptics " + (hapticsEnabled ? "on" : "off"),
         saveGameSettings()
       );
     } else if (menuSel === 11) {
@@ -8368,12 +8806,14 @@ function frame() {
     drawGroundAndCeil();
     drawObs();
     drawPlayer();
+    drawClipGhost();
     drawRaceOpponents();
     drawRacePowerEffect();
     drawParticles();
     ctx.restore();
     drawHUD();
     drawRaceHUD();
+    drawRaceResults();
     if (gameState === "dead") drawDeath();
     if (gameState === "complete") drawWin();
   }
@@ -8446,4 +8886,16 @@ function loop(ts) {
 initializeSupabase();
 initializeEditorFileTransfer();
 initDiscordActivity();
+
+const raceInviteCode = normalizeRaceCode(
+  new URLSearchParams(window.location.search).get("race")
+);
+if (raceInviteCode) {
+  window.history.replaceState(null, "", window.location.pathname);
+  openRaceLobby();
+  const inviteInput = raceElement("race-code-input");
+  if (inviteInput) inviteInput.value = raceInviteCode;
+  setRaceStatus("A friend invited you to a race — press Join Room to enter.");
+}
+
 requestAnimationFrame(loop);

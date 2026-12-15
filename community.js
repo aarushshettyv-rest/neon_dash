@@ -66,6 +66,36 @@
     return false;
   }
 
+  function notifyFriendRequest(recipientId) {
+    try {
+      const config = window.GD_SUPABASE_CONFIG || {};
+      const base = typeof config.apiBaseUrl === "string" ? config.apiBaseUrl.trim() : "";
+      if (!base || !client) return;
+      client.auth
+        .getSession()
+        .then(async ({ data }) => {
+          const token = data && data.session && data.session.access_token;
+          if (!token) return;
+          const sender = getUser();
+          const name = (sender && (sender.username || sender.name)) || "A player";
+          await fetch(`${base}/api/send-push`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              userIds: [recipientId],
+              title: "Neon Dash",
+              body: `${name} sent you a friend request!`,
+              url: "./?community=friends",
+            }),
+          });
+        })
+        .catch(() => {});
+    } catch (e) {}
+  }
+
   async function rpc(name, args) {
     if (!client) throw new Error("Community services are unavailable.");
     const publicMethods = new Set([
@@ -163,6 +193,7 @@
           await rpc("respond_friend_request", { p_requester_id: userId, p_accept: true });
         } else {
           await rpc("send_friend_request", { p_recipient_id: userId });
+          notifyFriendRequest(userId);
         }
         await renderPage(incoming ? "friends" : currentPage);
         setStatus(incoming ? "Friend request accepted." : "Friend request sent.");

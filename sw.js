@@ -1,14 +1,14 @@
-const CACHE_NAME = "neon-dash-v28";
+const CACHE_NAME = "neon-dash-v29";
 const SHELL = [
   "./",
   "./index.html",
   "./vendor/supabase-js-2.105.0.js",
-  "./game.js?v=43",
-  "./community.js?v=8",
+  "./game.js?v=44",
+  "./community.js?v=9",
   "./replay-format.js?v=3",
   "./demonic-saw.js?v=1",
   "./styles.css?v=15",
-  "./supabase-config.js?v=11",
+  "./supabase-config.js?v=12",
   "./manifest.json",
   "./icon.svg",
   "./icon-192.png",
@@ -72,5 +72,42 @@ self.addEventListener("fetch", (event) => {
         .catch(() => cached);
       return cached || network;
     })
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (e) {
+    data = { title: "Neon Dash", body: event.data ? event.data.text() : "" };
+  }
+  const title = data.title || "Neon Dash";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: data.body || "",
+      icon: "./icon-192.png",
+      badge: "./icon-192.png",
+      tag: data.tag || "nd-push",
+      data: { url: data.url || "./" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || "./";
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clients) => {
+        for (const client of clients) {
+          if ("focus" in client) {
+            client.navigate(target);
+            return client.focus();
+          }
+        }
+        return self.clients.openWindow(target);
+      })
   );
 });

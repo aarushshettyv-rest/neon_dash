@@ -1555,3 +1555,33 @@ grant execute on function public.create_admin_promo_code(bigint, integer, timest
 grant execute on function public.get_community_moderation_queue() to authenticated;
 grant execute on function public.moderate_community_level(uuid, text) to authenticated;
 grant execute on function public.grant_paid_orbs(uuid, bigint, text) to service_role;
+
+-- Shareable run clips: ghost recordings others can race against via ?clip=<id>
+create table if not exists public.clips (
+  id uuid primary key default gen_random_uuid(),
+  level_key text not null,
+  name text not null default 'Player',
+  ghost jsonb not null,
+  created_at timestamptz not null default now()
+);
+alter table public.clips enable row level security;
+drop policy if exists "clips are publicly readable" on public.clips;
+create policy "clips are publicly readable" on public.clips for select using (true);
+drop policy if exists "clips can be inserted by anyone" on public.clips;
+create policy "clips can be inserted by anyone" on public.clips
+  for insert with check (octet_length(ghost::text) < 800000);
+
+-- Push notification subscriptions (one row per browser endpoint)
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null unique,
+  keys jsonb not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists push_subs_user_idx on public.push_subscriptions (user_id);
+alter table public.push_subscriptions enable row level security;
+drop policy if exists "users manage own subscriptions" on public.push_subscriptions;
+create policy "users manage own subscriptions" on public.push_subscriptions
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update, delete on public.push_subscriptions to authenticated;
