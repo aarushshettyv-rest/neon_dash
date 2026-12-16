@@ -1570,6 +1570,7 @@ create policy "clips are publicly readable" on public.clips for select using (tr
 drop policy if exists "clips can be inserted by anyone" on public.clips;
 create policy "clips can be inserted by anyone" on public.clips
   for insert with check (octet_length(ghost::text) < 800000);
+grant select, insert on public.clips to anon, authenticated;
 
 -- Push notification subscriptions (one row per browser endpoint)
 create table if not exists public.push_subscriptions (
