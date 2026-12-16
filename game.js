@@ -2554,6 +2554,7 @@ async function loadClipGhost(clipId) {
     if (!Number.isInteger(levelIdx) || levelIdx < 0 || levelIdx >= levels.length) return;
     clipGhostData = { levelIdx, ghost };
     accountMessage = `Loaded shared run on ${data.name || "this level"}`;
+    if (gameState === "menu") startLevel(levelIdx);
   } catch (e) {}
 }
 
