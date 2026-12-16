@@ -140,6 +140,8 @@ let ghostRunGroundY = 0;
 let clipGhostData = null;
 let clipGhost = null;
 let clipGhostFrame = 0;
+let clipSpectate = false;
+let clipFinished = false;
 let lastRunClip = null;
 let winShareBtn = null;
 let winShareMsg = "";
@@ -3560,6 +3562,10 @@ function tapHandler(x, y, touchId) {
     else goToMenu();
     return;
   }
+  if (gameState === "playing" && clipFinished) {
+    goToMenu();
+    return;
+  }
   if (gameState === "playing" && raceMode) {
     const powers = racePowerCosmetics();
     for (let index = 0; index < powers.length; index++) {
@@ -3819,6 +3825,10 @@ document.addEventListener("fullscreenchange", () => onViewport());
 
 function goToMenu() {
   if (raceChannel || raceMode) leaveRaceRoom();
+  clipGhostData = null;
+  clipGhost = null;
+  clipSpectate = false;
+  clipFinished = false;
   gameState = "menu";
   menuScreen = "main";
   menuSel = 0;
@@ -4842,16 +4852,21 @@ function beginGhostRun() {
   ghostRunGroundY = groundY;
   runGhostPoints = [[0, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale]];
   clipGhostFrame = 0;
+  clipFinished = false;
   clipGhost =
     clipGhostData && clipGhostData.levelIdx === currentLevelIdx
       ? clipGhostData.ghost
       : null;
+  clipSpectate = Boolean(clipGhost);
 }
 
 function recordGhostFrame() {
   ghostFrame++;
-  if (clipGhost) clipGhostFrame++;
-  if (ghostFrame % GHOST_SAMPLE_FRAMES === 0 && runGhostPoints.length < MAX_GHOST_POINTS) {
+  if (clipGhost) {
+    clipGhostFrame++;
+    if (clipGhost.frames && clipGhostFrame >= clipGhost.frames) clipFinished = true;
+  }
+  if (!clipSpectate && ghostFrame % GHOST_SAMPLE_FRAMES === 0 && runGhostPoints.length < MAX_GHOST_POINTS) {
     runGhostPoints.push([ghostFrame, P.x, P.y, P.rot, P.isShip ? 1 : 0, P.sizeScale]);
   }
 }
@@ -5007,7 +5022,7 @@ function showAttemptFlash() {
 }
 
 function kill() {
-  if (P.dead) return;
+  if (P.dead || clipSpectate) return;
   const rankedReplay = finishRankedReplay();
   deathCheckpointCandidate = null;
   if (practiceMode && !editorTesting && recentPlayerStates.length) {
@@ -5036,6 +5051,7 @@ function kill() {
 }
 
 function win() {
+  if (clipSpectate) return;
   const rankedReplay = finishRankedReplay();
   finishGhostRun(true);
   P.done = true;
@@ -5078,14 +5094,21 @@ function update() {
   if (recentPlayerStates.length > 36) recentPlayerStates.shift();
 
   recordGhostFrame();
+  if (clipFinished) return;
+  if (clipSpectate) {
+    inputHeld = false;
+    _inputWasDown = false;
+  }
   inputJustDown = inputHeld && !_inputWasDown;
   _inputWasDown = inputHeld;
 
   P.x += P.speed * (levelData.speedScale || 1) * timeScale;
 
   // Update trail
-  trail.push({ x: P.x + pSize / 2, y: P.y + pSize / 2, life: 1, rot: P.rot, ship: P.isShip });
-  if (trail.length > 18) trail.shift();
+  if (!clipSpectate) {
+    trail.push({ x: P.x + pSize / 2, y: P.y + pSize / 2, life: 1, rot: P.rot, ship: P.isShip });
+    if (trail.length > 18) trail.shift();
+  }
   for (let i = trail.length - 1; i >= 0; i--) {
     trail[i].life -= 0.06;
     if (trail[i].life <= 0) trail.splice(i, 1);
@@ -5954,6 +5977,20 @@ function drawClipGhost() {
     }
   }
   ctx.restore();
+
+  if (clipFinished) {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(0, H / 2 - 60, W, 120);
+    ctx.fillStyle = "#bfefff";
+    ctx.font = `bold ${Math.min(30, W * 0.07)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillText("Shared run finished", W / 2, H / 2 - 8);
+    ctx.fillStyle = "#fff";
+    ctx.font = '16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText("Click or press Esc for menu", W / 2, H / 2 + 26);
+    ctx.restore();
+  }
 }
 
 function drawKunaiShip(ctx, size, color) {
@@ -6069,7 +6106,7 @@ function drawShurikenTrail(ctx, size, color, rotation) {
 
 function drawPlayer() {
   drawGhostReplay();
-  if (P.dead) return;
+  if (P.dead || clipSpectate) return;
   const size = playerSize();
   const dx = P.x - cameraX;
   const cx = dx + size / 2,
